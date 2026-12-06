@@ -20,11 +20,11 @@
   },
   "homepage": "https://github.com/dannycreations/Yuji",
   "dependencies": {
-    "@tanstack/react-virtual": "^3.14.28",
+    "@tanstack/react-virtual": "^3.14.32",
     "cn": "^0.5.2",
-    "effect": "^4.1.7",
+    "effect": "^4.2.0",
     "idb": "^8.0.4",
-    "lucide-react": "^1.83.0",
+    "lucide-react": "^1.88.0",
     "mermaid-compact": "^0.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -40,10 +40,10 @@
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@types/react-syntax-highlighter": "^15.5.13",
-    "@vitejs/plugin-react": "^6.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.4.0",
+    "vite": "^8.4.1",
     "vite-plugin-checker": "^0.14.5"
   }
 }
