@@ -45,7 +45,7 @@ export const SettingModal = <T extends string>({ isOpen = true, tabs, activeTab,
       </div>
 
       {/* Main Content */}
-      <div className="settings-main-content bg-background">
+      <div className="settings-main-content">
         <ModalHeader title={activeTabLabel} />
 
         <div className="flex-1 min-h-0">

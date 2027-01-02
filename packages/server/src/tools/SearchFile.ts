@@ -15,9 +15,9 @@ export const SearchFile = defineTool(
   SearchFileSchema,
   ({ path, glob, regex }) =>
     Effect.gen(function* () {
-      // rg --column --line-number --no-heading --color never --glob 'pattern' 'regex' 'path'
+      // rg --column --line-number --no-heading --color never --glob 'pattern' -e 'regex' -- 'path'
       const { stdout, stderr, exitCode } = yield* collectProcessOutput(
-        ChildProcess.make('rg', ['--column', '--line-number', '--no-heading', '--color', 'never', '--glob', glob, regex, path]),
+        ChildProcess.make('rg', ['--column', '--line-number', '--no-heading', '--color', 'never', '--glob', glob, '-e', regex, '--', path]),
       );
 
       if (exitCode > 1) {

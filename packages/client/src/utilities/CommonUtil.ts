@@ -2,6 +2,8 @@ import { Cause } from 'effect';
 
 export const randomId = (size: number = 8): string => crypto.randomUUID().slice(0, size);
 
+export const joinUrl = (base: string, path: string): string => `${base.replace(/\/+$/, '')}${path}`;
+
 export const getFirstChar = (str: string): string => {
   const trimmed = str.trim();
   if (!trimmed) {

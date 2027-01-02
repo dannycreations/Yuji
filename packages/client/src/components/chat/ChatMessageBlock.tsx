@@ -25,6 +25,12 @@ const SYNTAX_CUSTOM_STYLE: CSSProperties = {
   fontFamily: 'var(--font-sans)',
 };
 
+const STREAMING_PRE_STYLE: CSSProperties = {
+  ...SYNTAX_CUSTOM_STYLE,
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+};
+
 const SYNTAX_CODE_TAG_PROPS = {
   style: {
     background: 'transparent',
@@ -82,20 +88,27 @@ const BaseMessageBlock: FC<BaseMessageBlockProps> = ({ label, value, children, o
 
 const CodeBlock: FC<CodeBlockProps> = memo(({ language, value }) => {
   const theme = useStore((s) => s.settings.theme);
+  const isStreaming = useContext(StreamingContext);
   const handleDownload = useCallback(() => downloadFile(value, `code-${randomId(6)}.txt`), [value]);
 
   return (
     <BaseMessageBlock label={language || 'code'} value={value} onDownload={handleDownload}>
-      <SyntaxHighlighter
-        style={theme === 'dark' ? oneDark : oneLight}
-        language={language}
-        PreTag="div"
-        customStyle={SYNTAX_CUSTOM_STYLE}
-        codeTagProps={SYNTAX_CODE_TAG_PROPS}
-        wrapLongLines={true}
-      >
-        {value}
-      </SyntaxHighlighter>
+      {isStreaming ? (
+        <pre className="text-text-primary" style={STREAMING_PRE_STYLE}>
+          {value}
+        </pre>
+      ) : (
+        <SyntaxHighlighter
+          style={theme === 'dark' ? oneDark : oneLight}
+          language={language}
+          PreTag="div"
+          customStyle={SYNTAX_CUSTOM_STYLE}
+          codeTagProps={SYNTAX_CODE_TAG_PROPS}
+          wrapLongLines={true}
+        >
+          {value}
+        </SyntaxHighlighter>
+      )}
     </BaseMessageBlock>
   );
 });
@@ -183,10 +196,8 @@ const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
   return (
     <>
       <BaseMessageBlock label="diagram" value={code} onFullscreen={svg ? handleFullscreen : undefined}>
-        {error ? (
-          <pre className={isStreaming ? 'p-3 text-xs font-mono text-text-secondary overflow-x-auto' : 'code-error'}>{code}</pre>
-        ) : !svg && isStreaming ? (
-          <pre className="p-3 text-xs font-mono text-text-secondary overflow-x-auto">{code}</pre>
+        {error || (!svg && isStreaming) ? (
+          <pre className={error && !isStreaming ? 'code-error' : 'p-3 text-xs font-mono text-text-secondary overflow-x-auto'}>{code}</pre>
         ) : (
           <div className={cn('mermaid-container', !svg && 'opacity-0')} dangerouslySetInnerHTML={{ __html: svg }} />
         )}

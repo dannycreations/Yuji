@@ -1,6 +1,6 @@
 import { cn } from 'cn';
 import { ArrowUp, ChevronUp, Globe, Square } from 'lucide-react';
-import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { AttachmentGrid } from '@yuji/client/components/shared/AttachmentGrid';
 import { ButtonInput, TextareaInput } from '@yuji/client/components/shared/InputArea';
@@ -49,7 +49,6 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
   );
 
   const [showModelPicker, setShowModelPicker] = useState(false);
-  const [optimisticModelId, setOptimisticModelId] = useState<string | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
 
   const currentModelId = useMemo(
@@ -58,21 +57,14 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
   );
 
   const handleModelSelect = (modelId: string) => {
-    setOptimisticModelId(modelId);
     setShowModelPicker(false);
 
-    startTransition(() => {
-      if (activeThreadId) {
-        updateThreadModel(activeThreadId, modelId);
-      } else {
-        updateSetting({ model: modelId });
-      }
-    });
+    if (activeThreadId) {
+      updateThreadModel(activeThreadId, modelId);
+    } else {
+      updateSetting({ model: modelId });
+    }
   };
-
-  if (optimisticModelId !== null && optimisticModelId === currentModelId) {
-    setOptimisticModelId(null);
-  }
 
   const trimmedInput = input.trim();
   const canSubmit = isLoading || trimmedInput.length > 0 || attachments.length > 0;
@@ -130,7 +122,7 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
             <div className="relative" ref={pickerRef}>
               <ButtonInput onClick={() => setShowModelPicker(!showModelPicker)} title="Select Model" className="p-1! gap-1">
                 <span className="text-xs font-bold text-text-secondary pl-1 truncate max-w-[120px]">
-                  {getModelName(availableModels, optimisticModelId || currentModelId)}
+                  {getModelName(availableModels, currentModelId)}
                 </span>
                 <ChevronUp size={14} className="text-text-secondary" />
               </ButtonInput>

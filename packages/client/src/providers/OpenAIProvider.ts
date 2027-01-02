@@ -1,8 +1,9 @@
-import { Effect, Filter, Layer, Option, Schema, Stream } from 'effect';
+import { Effect, Layer, Schema, Stream } from 'effect';
 import { HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 
 import { LLMProviderError } from '@yuji/client/app/Error';
 import { LLMProvider } from '@yuji/client/providers/LLMProvider';
+import { joinUrl } from '@yuji/client/utilities/CommonUtil';
 
 import type { Attachment, GlobalSetting, ThreadMessage, ToolCall } from '@yuji/client/app/Schema';
 import type { LLMStreamEvent } from '@yuji/client/providers/LLMProvider';
@@ -26,9 +27,7 @@ type OpenAIContent =
 
 const createApiMessages = (messages: readonly ThreadMessage[], systemPrompt: string): OpenAIMessage[] => {
   const result: OpenAIMessage[] = [{ role: 'system', content: systemPrompt }];
-  for (let i = 0, len = messages.length; i < len; i++) {
-    const m = messages[i];
-
+  for (const m of messages) {
     if (m.role === 'tool' || m.toolCallId) {
       result.push({
         role: 'tool',
@@ -74,10 +73,8 @@ const createApiMessages = (messages: readonly ThreadMessage[], systemPrompt: str
   return result;
 };
 
-const authorizedJsonRequest = (settings: GlobalSetting) => (request: HttpClientRequest.HttpClientRequest) => {
-  const withJson = request.pipe(HttpClientRequest.setHeader('Content-Type', 'application/json'));
-  return settings.apiKey ? withJson.pipe(HttpClientRequest.setHeader('Authorization', `Bearer ${settings.apiKey}`)) : withJson;
-};
+const authorizedRequest = (settings: GlobalSetting) => (request: HttpClientRequest.HttpClientRequest) =>
+  settings.apiKey ? request.pipe(HttpClientRequest.setHeader('Authorization', `Bearer ${settings.apiKey}`)) : request;
 
 const ensureOk = (response: HttpClientResponse.HttpClientResponse) =>
   response.status < 200 || response.status >= 300
@@ -94,8 +91,8 @@ export const OpenAIProviderLive = Layer.effect(
 
     return LLMProvider.of({
       fetchModels: (settings) =>
-        HttpClientRequest.get(`${settings.baseUrl}/models`).pipe(
-          authorizedJsonRequest(settings),
+        HttpClientRequest.get(joinUrl(settings.baseUrl, '/models')).pipe(
+          authorizedRequest(settings),
           (req) => client.execute(req),
           Effect.mapError((e) => new LLMProviderError({ message: 'Failed to connect to LLM API', cause: e })),
           Effect.flatMap(ensureOk),
@@ -115,62 +112,78 @@ export const OpenAIProviderLive = Layer.effect(
           ...(config.tools && config.tools.length > 0 ? { tools: config.tools } : {}),
         };
 
-        return HttpClientRequest.post(`${settings.baseUrl}/chat/completions`).pipe(
-          authorizedJsonRequest(settings),
+        return HttpClientRequest.post(joinUrl(settings.baseUrl, '/chat/completions')).pipe(
+          authorizedRequest(settings),
           HttpClientRequest.bodyJson(body),
           Effect.mapError((e) => new LLMProviderError({ message: 'Failed to prepare request', cause: e })),
           Effect.flatMap((req) =>
             client.execute(req).pipe(
               Effect.mapError((e) => new LLMProviderError({ message: 'Failed to connect to LLM API', cause: e })),
               Effect.flatMap(ensureOk),
-              Effect.map((response) =>
-                response.stream.pipe(
+              Effect.map((response) => {
+                let inReasoning = false;
+
+                const parseSseLine = (line: string): Stream.Stream<LLMStreamEvent> => {
+                  const trimmed = line.trim();
+                  if (trimmed === '') {
+                    return Stream.empty;
+                  }
+
+                  if (trimmed === 'data: [DONE]') {
+                    if (!inReasoning) {
+                      return Stream.empty;
+                    }
+                    inReasoning = false;
+                    return Stream.fromIterable([{ _tag: 'Text', content: '</reasoning>' }]);
+                  }
+
+                  if (!trimmed.startsWith('data: ')) {
+                    return Stream.empty;
+                  }
+
+                  try {
+                    const data = JSON.parse(trimmed.slice(6));
+                    const delta = data.choices?.[0]?.delta;
+                    if (!delta) {
+                      return Stream.empty;
+                    }
+
+                    const events: LLMStreamEvent[] = [];
+                    const reasoning = delta.reasoning_content || '';
+                    const token = delta.content || '';
+                    const toolCalls = delta.tool_calls;
+
+                    if (reasoning) {
+                      events.push({ _tag: 'Text', content: inReasoning ? reasoning : `<reasoning>${reasoning}` });
+                      inReasoning = true;
+                    }
+
+                    if (token) {
+                      events.push({ _tag: 'Text', content: inReasoning ? `</reasoning>\n\n${token}` : token });
+                      inReasoning = false;
+                    }
+
+                    if (toolCalls) {
+                      if (inReasoning) {
+                        events.push({ _tag: 'Text', content: '</reasoning>\n\n' });
+                        inReasoning = false;
+                      }
+                      events.push({ _tag: 'ToolCallDeltas', deltas: toolCalls });
+                    }
+
+                    return events.length > 0 ? Stream.fromIterable(events) : Stream.empty;
+                  } catch {
+                    return Stream.empty;
+                  }
+                };
+
+                return response.stream.pipe(
                   Stream.mapError((e) => new LLMProviderError({ message: 'Stream error', cause: e })),
                   (s) => Stream.decodeText(s, { encoding: 'utf-8' }),
                   Stream.splitLines,
-                  Stream.filterMap(
-                    Filter.fromPredicateOption((line) => {
-                      const trimmed = line.trim();
-                      if (trimmed === '' || trimmed === 'data: [DONE]') {
-                        return Option.none();
-                      }
-
-                      if (!trimmed.startsWith('data: ')) {
-                        return Option.none();
-                      }
-
-                      try {
-                        const data = JSON.parse(trimmed.slice(6));
-                        const delta = data.choices?.[0]?.delta;
-
-                        if (!delta) {
-                          return Option.none();
-                        }
-
-                        const token = delta.content || '';
-                        const reasoning = delta.reasoning_content || '';
-                        const toolCalls = delta.tool_calls;
-
-                        if (toolCalls) {
-                          return Option.some<LLMStreamEvent>({ _tag: 'ToolCallDeltas', deltas: toolCalls });
-                        }
-
-                        if (reasoning) {
-                          return Option.some<LLMStreamEvent>({ _tag: 'Text', content: ` <reasoning>${reasoning}</reasoning> ` });
-                        }
-
-                        if (token) {
-                          return Option.some<LLMStreamEvent>({ _tag: 'Text', content: token });
-                        }
-
-                        return Option.none();
-                      } catch {
-                        return Option.none();
-                      }
-                    }),
-                  ),
-                ),
-              ),
+                  Stream.flatMap(parseSseLine),
+                );
+              }),
             ),
           ),
         );

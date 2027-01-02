@@ -14,7 +14,7 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { memo, useCallback, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -26,6 +26,7 @@ import { AttachmentGrid } from '@yuji/client/components/shared/AttachmentGrid';
 import { Dropdown, DropdownItem } from '@yuji/client/components/shared/Dropdown';
 import { ButtonInput, TextareaInput } from '@yuji/client/components/shared/InputArea';
 import { FilePicker } from '@yuji/client/components/shared/PickerArea';
+import { splitMarkdownBlocks } from '@yuji/client/helpers/MarkdownHelper';
 import { findVersionLeaf } from '@yuji/client/helpers/ThreadHelper';
 import { useAttachment } from '@yuji/client/hooks/useAttachment';
 import { useCopy } from '@yuji/client/hooks/useCopy';
@@ -45,7 +46,7 @@ const LANGUAGE_RE = /language-([^\s]+)/;
 const sharedMarkdownComponents: Components = {
   code({ node, className, children, ...props }) {
     const match = LANGUAGE_RE.exec(className || '');
-    const rawContent = String(children);
+    const rawContent = String(children ?? '');
     const value = rawContent.replace(/\n$/, '');
 
     if (match || value.includes('\n') || rawContent.endsWith('\n')) {
@@ -67,11 +68,26 @@ const sharedMarkdownComponents: Components = {
   p: ({ node, ...props }) => <div className="prose-p" {...props} />,
 };
 
-const Markdown = memo(({ content }: { content: string }) => (
-  <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={sharedMarkdownComponents}>
-    {content}
-  </ReactMarkdown>
+const MarkdownBlock = memo(({ content, isStreaming }: { content: string; isStreaming: boolean }) => (
+  <StreamingContext.Provider value={isStreaming}>
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={sharedMarkdownComponents}>
+      {content}
+    </ReactMarkdown>
+  </StreamingContext.Provider>
 ));
+
+const Markdown = memo(({ content, isStreaming }: { content: string; isStreaming: boolean }) => {
+  const blocks = useMemo(() => splitMarkdownBlocks(content), [content]);
+  const lastIndex = blocks.length - 1;
+
+  return (
+    <>
+      {blocks.map((block, index) => (
+        <MarkdownBlock key={index} content={block} isStreaming={isStreaming && index === lastIndex} />
+      ))}
+    </>
+  );
+});
 
 interface MessageEditorProps {
   readonly message: ThreadMessage;
@@ -134,6 +150,7 @@ const MessageEditor: FC<MessageEditorProps> = ({ message, threadId, onClose, onE
         minRows={2}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
             handleSaveEdit();
           } else if (e.key === 'Escape') {
             onClose();
@@ -172,12 +189,13 @@ interface ChatMessageBubbleProps {
 export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, threadId, siblings, isThinking, readOnly }) => {
   // System messages have no bubble of their own and share the assistant layout.
   const variant = message.role === 'user' ? 'user' : message.role === 'tool' ? 'tool' : 'assistant';
+  const streaming = !!isThinking;
 
   const [copied, setCopy] = useCopy();
   const [isEditing, setIsEditing] = useState(false);
-  const streamingText = useStore((s) => (isThinking ? s.streamingContent[message.id] : undefined));
+  const streamingText = useStore((s) => (streaming ? s.streamingContent[message.id] : undefined));
   const content = streamingText ?? message.content;
-  const smoothedContent = useSmoothTyping(content, !!isThinking);
+  const smoothedContent = useSmoothTyping(content, streaming);
 
   const [isRegenerateDropdownOpen, setIsRegenerateDropdownOpen] = useState(false);
   const [customInstruction, setCustomInstruction] = useState('');
@@ -237,27 +255,25 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
               />
             ) : (
               <div className={`message-bubble-${variant}`}>
-                {isThinking && !content ? (
+                {streaming && !content ? (
                   <div className="message-thinking-container">
                     <div className="message-thinking-dot" />
                     <div className="message-thinking-dot message-thinking-dot-delay-1" />
                     <div className="message-thinking-dot message-thinking-dot-delay-2" />
                   </div>
                 ) : (
-                  <StreamingContext.Provider value={!!isThinking}>
-                    <Markdown content={smoothedContent} />
-                  </StreamingContext.Provider>
+                  <Markdown content={smoothedContent} isStreaming={streaming} />
                 )}
               </div>
             )}
           </div>
 
           {!isEditing && !readOnly && (
-            <div className={cn('message-action-bar', isThinking && 'opacity-0 pointer-events-none')}>
+            <div className={cn('message-action-bar', streaming && 'opacity-0 pointer-events-none')}>
               <div className="message-actions">
                 {siblingsList.length > 1 && (
                   <div className="message-branch-navigation">
-                    <ButtonInput disabled={currentIndex === 0} onClick={() => onSwitch(siblingsList[currentIndex - 1])} title="Previous">
+                    <ButtonInput disabled={currentIndex <= 0} onClick={() => onSwitch(siblingsList[currentIndex - 1])} title="Previous">
                       <ChevronLeft size={16} />
                     </ButtonInput>
                     <div className="message-branch-indicator">

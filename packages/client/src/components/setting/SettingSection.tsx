@@ -404,9 +404,21 @@ const SettingTable = <T,>({
 
   const currentItems = useMemo(() => items.slice(currentPage * size, (currentPage + 1) * size), [items, currentPage, size]);
 
+  const validSelectedIds = (() => {
+    if (selectedIds.size === 0) return selectedIds;
+    const valid = new Set<string>();
+    for (const item of items) {
+      const id = getId(item);
+      if (selectedIds.has(id)) {
+        valid.add(id);
+      }
+    }
+    return valid.size === selectedIds.size ? selectedIds : valid;
+  })();
+
   let selectedOnPage = 0;
   for (let i = 0; i < currentItems.length; i++) {
-    if (selectedIds.has(getId(currentItems[i]))) {
+    if (validSelectedIds.has(getId(currentItems[i]))) {
       selectedOnPage++;
     }
   }
@@ -414,7 +426,7 @@ const SettingTable = <T,>({
   const someSelected = selectedOnPage > 0 && !allSelected;
 
   const toggleSelectAll = () => {
-    const next = new Set(selectedIds);
+    const next = new Set(validSelectedIds);
     for (const item of currentItems) {
       if (allSelected) {
         next.delete(getId(item));
@@ -426,7 +438,7 @@ const SettingTable = <T,>({
   };
 
   const toggleSelectItem = (id: string) => {
-    const next = new Set(selectedIds);
+    const next = new Set(validSelectedIds);
     if (next.has(id)) {
       next.delete(id);
     } else {
@@ -454,13 +466,16 @@ const SettingTable = <T,>({
             </div>
           )}
           <div className="flex-1 label-caps !text-text-primary">{headerLabel}</div>
-          <div className="flex items-center gap-2">{headerActions?.(selectedIds, resetSelection)}</div>
+          <div className="flex items-center gap-2">{headerActions?.(validSelectedIds, resetSelection)}</div>
         </div>
 
         <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-separator">
           {currentItems.length > 0 ? (
             currentItems.map((item) =>
-              renderRow(item, hideCheckbox ? undefined : { checked: selectedIds.has(getId(item)), onChange: () => toggleSelectItem(getId(item)) }),
+              renderRow(
+                item,
+                hideCheckbox ? undefined : { checked: validSelectedIds.has(getId(item)), onChange: () => toggleSelectItem(getId(item)) },
+              ),
             )
           ) : (
             <div className="settings-table-empty">
@@ -502,6 +517,14 @@ const SettingTable = <T,>({
   );
 };
 
+const useLoadAllThreads = () => {
+  const loadAllThreads = useStoreAction((s) => s.loadAllThreads());
+
+  useEffect(() => {
+    loadAllThreads();
+  }, [loadAllThreads]);
+};
+
 const useExportThreads = (prefix: string, getAllIds: () => string[], errorPrefix: string) =>
   useRuntimeAction(
     (selectedIds: Set<string>) =>
@@ -509,7 +532,7 @@ const useExportThreads = (prefix: string, getAllIds: () => string[], errorPrefix
         const store = yield* StoreService;
         const ids = selectedIds.size > 0 ? Array.from(selectedIds) : getAllIds();
         const dataToExport = yield* store.getThreads(ids);
-        downloadFile(JSON.stringify(dataToExport), `yuji-${prefix}-${new Date().toISOString().split('T')[0]}.json`, 'application/json');
+        downloadFile(JSON.stringify(dataToExport), `yuji-${prefix}-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
       }),
     errorPrefix,
   );
@@ -536,10 +559,14 @@ const useDeleteSelectedThreads = (title: string, getConfirmMessage: (count: numb
 export const HistorySection: FC<{ threads: Record<string, ThreadMetadata> }> = ({ threads }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  useLoadAllThreads();
+
   const onImportThreads = useChatAction((c, newThreads: Record<string, Thread>) => c.importThreads(newThreads));
   const notifyError = useStoreAction((s, msg: string) => s.notify('error', msg));
 
-  const handleExport = useExportThreads('history', () => Object.keys(threads), 'Failed to export history');
+  const sortedThreads = useMemo(() => sortThreadsByDate(Object.values(threads).filter((t) => !t.archived)), [threads]);
+
+  const handleExport = useExportThreads('history', () => sortedThreads.map((t) => t.id), 'Failed to export history');
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -565,8 +592,6 @@ export const HistorySection: FC<{ threads: Record<string, ThreadMetadata> }> = (
     'Delete History',
     (count) => `Are you sure you want to delete **${count}** selected thread${count > 1 ? 's' : ''}? This action cannot be undone.`,
   );
-
-  const sortedThreads = useMemo(() => sortThreadsByDate(Object.values(threads).filter((t) => !t.archived)), [threads]);
 
   return (
     <SettingTable
@@ -614,6 +639,8 @@ export const HistorySection: FC<{ threads: Record<string, ThreadMetadata> }> = (
 };
 
 export const ArchiveSection: FC<{ threads: Record<string, ThreadMetadata> }> = ({ threads }) => {
+  useLoadAllThreads();
+
   const toggleArchive = useStoreAction((s, id: string) => s.toggleArchive(id));
   const getThread = useStoreAction((s, id: string) => s.getThread(id));
 

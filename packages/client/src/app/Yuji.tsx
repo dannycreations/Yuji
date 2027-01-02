@@ -99,11 +99,7 @@ export const YujiApp = () => {
   useEffect(() => {
     // Layer.effect builds StoreService only after hydration finished, so
     // awaiting the service is what gates the app on a loaded database.
-    const fiber = YujiRuntime.runFork(
-      Effect.gen(function* () {
-        setStore(yield* StoreService);
-      }),
-    );
+    const fiber = YujiRuntime.runFork(Effect.flatMap(StoreService, (s) => Effect.sync(() => setStore(s))));
 
     const handleWindowError = (event: ErrorEvent) => {
       YujiRuntime.runPromise(reportError('Uncaught error', event.error));

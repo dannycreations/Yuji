@@ -15,6 +15,7 @@ import type {
   Thread,
   ThreadHeader,
   ThreadMessage,
+  ThreadMetadata,
 } from '@yuji/client/app/Schema';
 import type { ThreadCursor } from '@yuji/client/services/StorageService';
 
@@ -27,11 +28,13 @@ export interface StoreService {
   readonly togglePin: (threadId: string) => Effect.Effect<void, never>;
   readonly toggleArchive: (threadId: string) => Effect.Effect<void, Error>;
   readonly setConfirm: (options: ConfirmOptions) => Effect.Effect<void, never>;
+  readonly cancelConfirm: () => Effect.Effect<void, never>;
   readonly executeConfirm: (id: string) => Effect.Effect<void, never>;
   readonly notify: (type: NotificationType, message: string) => Effect.Effect<void, never>;
   readonly clearNotification: (id: string) => Effect.Effect<void, never>;
   readonly loadMessages: (threadId: string) => Effect.Effect<void, never>;
   readonly loadMoreThreads: () => Effect.Effect<void, never>;
+  readonly loadAllThreads: () => Effect.Effect<void, never>;
   readonly searchThreads: (query: string) => Effect.Effect<void, never>;
   readonly deleteDatabase: () => Effect.Effect<void, Error>;
   readonly subscribe: (onStoreChange: () => void) => () => void;
@@ -167,6 +170,7 @@ export const StoreServiceLive = Layer.effect(
         state: {
           ...INITIAL_STATE,
           ...metadata,
+          activeThreadId: activeThread ? activeThreadId : null,
           settings: withSettingsModel(baseSettings, activeThread?.general.model),
           activeThread: activeThread ? withValidMode(activeThread) : null,
           threads,
@@ -181,6 +185,8 @@ export const StoreServiceLive = Layer.effect(
     let oldestCursor: ThreadCursor | null = loaded.oldestCursor;
     let hasMoreThreads = loaded.hasMoreThreads;
     let isLoadingMore = false;
+    let allThreadsLoaded = !loaded.hasMoreThreads;
+    let isLoadingAll = false;
 
     const listeners = new Set<() => void>();
     const subscribe = (onStoreChange: () => void) => {
@@ -241,6 +247,18 @@ export const StoreServiceLive = Layer.effect(
         }
       });
 
+    const mergeMissingThreads = (incoming: ReadonlyArray<ThreadMetadata>) =>
+      update((s) => {
+        let nextThreads: Record<string, ThreadMetadata> | undefined;
+        for (const t of incoming) {
+          if (!Object.hasOwn(s.threads, t.id)) {
+            nextThreads ??= { ...s.threads };
+            nextThreads[t.id] = withValidMode(t);
+          }
+        }
+        return nextThreads ? { ...s, threads: nextThreads } : s;
+      });
+
     const getSnapshot = () => currentState;
 
     return StoreService.of({
@@ -253,8 +271,8 @@ export const StoreServiceLive = Layer.effect(
             return withStreamingContent(currentState.activeThread, currentState.streamingContent);
           }
           const thread = yield* storage.getThread(id);
-          if (thread && currentState.activeThreadId === id) {
-            yield* update((s) => (s.activeThreadId === id ? { ...s, activeThread: thread } : s));
+          if (thread && currentState.activeThreadId === id && currentState.activeThread?.id !== id) {
+            yield* update((s) => (s.activeThreadId === id && s.activeThread?.id !== id ? { ...s, activeThread: thread } : s));
           }
           return thread ? withStreamingContent(thread, currentState.streamingContent) : null;
         }),
@@ -323,13 +341,13 @@ export const StoreServiceLive = Layer.effect(
         })),
       toggleArchive: (threadId) =>
         Effect.gen(function* () {
-          const thread = currentState.threads[threadId];
-          if (!thread) {
-            return;
-          }
-
-          const archived = !thread.archived;
+          let archived: boolean | undefined;
           yield* update((s) => {
+            const thread = s.threads[threadId];
+            if (!thread) {
+              return s;
+            }
+            archived = !thread.archived;
             const shouldClearActive = archived && s.activeThreadId === threadId;
             return {
               ...s,
@@ -342,27 +360,38 @@ export const StoreServiceLive = Layer.effect(
             };
           });
 
-          yield* storage.patchThread(threadId, { archived });
+          if (archived !== undefined) {
+            yield* storage.patchThread(threadId, { archived });
+          }
         }),
       setConfirm: (options) =>
         Effect.gen(function* () {
           const { onConfirm, ...rest } = options;
+          const prevId = currentState.confirm.id;
+          if (prevId) {
+            OnConfirmStore.delete(prevId);
+          }
           const id = randomId(8);
           OnConfirmStore.set(id, onConfirm);
           yield* update((s) => ({ ...s, confirm: { ...rest, id, isOpen: true } }));
         }),
+      cancelConfirm: () =>
+        Effect.gen(function* () {
+          const id = currentState.confirm.id;
+          if (id) {
+            OnConfirmStore.delete(id);
+          }
+          yield* update((s) => (s.confirm.isOpen || s.confirm.id ? { ...s, confirm: { ...s.confirm, id: undefined, isOpen: false } } : s));
+        }),
       executeConfirm: (id) =>
         Effect.gen(function* () {
           const onConfirm = OnConfirmStore.get(id);
+          OnConfirmStore.delete(id);
           if (onConfirm) {
             onConfirm();
           }
 
-          OnConfirmStore.delete(id);
-          yield* update((s) => ({
-            ...s,
-            confirm: { ...s.confirm, isOpen: false },
-          }));
+          yield* update((s) => (s.confirm.id === id ? { ...s, confirm: { ...s.confirm, id: undefined, isOpen: false } } : s));
         }),
       notify: (type, message) =>
         update((s) => ({
@@ -424,6 +453,7 @@ export const StoreServiceLive = Layer.effect(
 
           if (more.length === 0) {
             hasMoreThreads = false;
+            allThreadsLoaded = true;
             return;
           }
 
@@ -431,15 +461,36 @@ export const StoreServiceLive = Layer.effect(
           oldestCursor = [lastHeader.updatedAt, lastHeader.id];
           if (more.length < THREAD_PAGE_SIZE) {
             hasMoreThreads = false;
+            allThreadsLoaded = true;
           }
 
-          yield* update((s) => {
-            const next = { ...s.threads };
-            for (const t of more) {
-              next[t.id] = withValidMode(t);
-            }
-            return { ...s, threads: next };
-          });
+          yield* mergeMissingThreads(more);
+        }),
+      loadAllThreads: () =>
+        Effect.gen(function* () {
+          if (allThreadsLoaded || isLoadingAll) {
+            return;
+          }
+
+          isLoadingAll = true;
+          const all = yield* storage.getAllThreadsMetadata().pipe(
+            Effect.catch(() => Effect.succeed(null)),
+            Effect.ensuring(
+              Effect.sync(() => {
+                isLoadingAll = false;
+              }),
+            ),
+          );
+
+          if (all === null) {
+            return;
+          }
+
+          allThreadsLoaded = true;
+          hasMoreThreads = false;
+          if (all.length > 0) {
+            yield* mergeMissingThreads(all);
+          }
         }),
       searchThreads: (query) =>
         Effect.gen(function* () {
@@ -452,13 +503,7 @@ export const StoreServiceLive = Layer.effect(
             return;
           }
 
-          yield* update((s) => {
-            const nextThreads = { ...s.threads };
-            for (const r of results) {
-              nextThreads[r.id] = withValidMode(r);
-            }
-            return { ...s, threads: nextThreads };
-          });
+          yield* mergeMissingThreads(results);
         }),
       deleteDatabase: () => storage.deleteDatabase(),
     });

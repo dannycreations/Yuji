@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import { randomId } from '@yuji/client/utilities/CommonUtil';
 
@@ -16,28 +16,32 @@ const createImageAttachment = (file: File): Attachment => ({
 
 export const useAttachment = (initialAttachments: readonly Attachment[] = EMPTY_ATTACHMENTS) => {
   const [attachments, setAttachments] = useState<readonly Attachment[]>(initialAttachments);
+  const createdUrlsRef = useRef<Set<string>>(new Set());
 
-  const appendImages = useCallback((files: Iterable<File | null>) => {
-    const added: Attachment[] = [];
-    for (const file of files) {
-      if (file && file.type.startsWith('image/')) {
-        added.push(createImageAttachment(file));
-      }
-    }
-
-    if (added.length > 0) {
-      setAttachments((prev) => [...prev, ...added]);
-    }
+  const addImage = useCallback((file: File, target: Attachment[]) => {
+    const attachment = createImageAttachment(file);
+    createdUrlsRef.current.add(attachment.url);
+    target.push(attachment);
   }, []);
 
   const onFileSelect = useCallback(
     (e: ChangeEvent<HTMLInputElement>) => {
       const files = e.target.files;
       if (files && files.length > 0) {
-        appendImages(files);
+        const added: Attachment[] = [];
+        for (let i = 0; i < files.length; i++) {
+          const file = files[i];
+          if (file.type.startsWith('image/')) {
+            addImage(file, added);
+          }
+        }
+        if (added.length > 0) {
+          setAttachments((prev) => [...prev, ...added]);
+        }
       }
+      e.target.value = '';
     },
-    [appendImages],
+    [addImage],
   );
 
   const onPaste = useCallback(
@@ -45,21 +49,34 @@ export const useAttachment = (initialAttachments: readonly Attachment[] = EMPTY_
       const items = e.clipboardData?.items;
       if (!items || items.length === 0) return;
 
-      const files: Array<File | null> = [];
+      const added: Attachment[] = [];
       for (let i = 0; i < items.length; i++) {
-        if (items[i].type.startsWith('image/')) {
-          files.push(items[i].getAsFile());
+        if (!items[i].type.startsWith('image/')) {
+          continue;
+        }
+        const file = items[i].getAsFile();
+        if (file) {
+          addImage(file, added);
         }
       }
-      if (files.length > 0) {
-        appendImages(files);
+      if (added.length > 0) {
+        setAttachments((prev) => [...prev, ...added]);
       }
     },
-    [appendImages],
+    [addImage],
   );
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (!target) {
+        return prev;
+      }
+      if (createdUrlsRef.current.delete(target.url)) {
+        URL.revokeObjectURL(target.url);
+      }
+      return prev.filter((a) => a.id !== id);
+    });
   }, []);
 
   const clearAttachments = useCallback(() => {
@@ -68,7 +85,6 @@ export const useAttachment = (initialAttachments: readonly Attachment[] = EMPTY_
 
   return {
     attachments,
-    setAttachments,
     onFileSelect,
     onPaste,
     removeAttachment,

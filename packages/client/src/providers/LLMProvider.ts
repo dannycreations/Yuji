@@ -3,22 +3,26 @@ import { Context, Effect, Stream } from 'effect';
 import { DEFAULT_GUIDE_PROMPT } from '@yuji/client/app/Constant';
 import { LLMProviderError } from '@yuji/client/app/Error';
 
-import type { GlobalSetting, Thread, ThreadMessage, ToolCall, ToolDefinition } from '@yuji/client/app/Schema';
+import type { GlobalSetting, ThreadHeader, ThreadMessage, ToolCall, ToolDefinition } from '@yuji/client/app/Schema';
 
-export const synthesizeSystemPrompt = (settings: GlobalSetting, thread: Thread): string => {
+export const synthesizeSystemPrompt = (settings: GlobalSetting, thread: ThreadHeader): string => {
   const instruction = thread.general.overrideInstruction ? thread.instruction.systemPrompt : settings.instruction.systemPrompt;
   const personalisation = thread.general.overridePersonalisation ? thread.personalisation : settings.personalisation;
 
-  let res = instruction + '\n\n' + DEFAULT_GUIDE_PROMPT + '\n\n## Personalisation\n\n';
-
   const { userName, userOccupation, assistantTraits, additionalContext } = personalisation;
+  const personalisationLines: string[] = [];
 
-  if (userName) res += `- The user's name is ${userName}.\n`;
-  if (userOccupation?.length) res += `- The user acts as ${userOccupation.join(', ')}.\n`;
-  if (assistantTraits?.length) res += `- You should act ${assistantTraits.join(', ')}.\n`;
-  if (additionalContext) res += `- Additional context: ${additionalContext}\n`;
+  if (userName) personalisationLines.push(`- The user's name is ${userName}.`);
+  if (userOccupation.length) personalisationLines.push(`- The user acts as ${userOccupation.join(', ')}.`);
+  if (assistantTraits.length) personalisationLines.push(`- You should act ${assistantTraits.join(', ')}.`);
+  if (additionalContext) personalisationLines.push(`- Additional context: ${additionalContext}`);
 
-  return res.trim();
+  const base = `${instruction}\n\n${DEFAULT_GUIDE_PROMPT}`;
+  if (personalisationLines.length === 0) {
+    return base.trim();
+  }
+
+  return `${base}\n\n## Personalisation\n\n${personalisationLines.join('\n')}`.trim();
 };
 
 interface LLMModel {

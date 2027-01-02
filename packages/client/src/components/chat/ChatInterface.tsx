@@ -167,6 +167,7 @@ export const ChatInterface: FC = () => {
               >
                 {virtualItems.map((virtualRow) => {
                   const message = visibleMessages[virtualRow.index];
+                  if (!message) return null;
                   return (
                     <div key={virtualRow.key} ref={virtualizer.measureElement} data-index={virtualRow.index} className="w-full">
                       <ChatMessageBubble

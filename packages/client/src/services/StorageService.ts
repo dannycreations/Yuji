@@ -19,6 +19,7 @@ export interface StorageService {
   readonly saveMetadata: (metadata: AppStoreState) => Effect.Effect<void, Error>;
 
   readonly getThreadsMetadata: (options?: { lastKey?: ThreadCursor; limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
+  readonly getAllThreadsMetadata: () => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
   readonly searchThreads: (query: string, options?: { limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
   readonly getThread: (id: string) => Effect.Effect<Thread | null, Error>;
   readonly getThreads: (ids: ReadonlyArray<string>) => Effect.Effect<Record<string, Thread>, Error>;
@@ -196,6 +197,15 @@ export const StorageServiceLive = Layer.effect(
             }
 
             return results;
+          });
+        }),
+
+      getAllThreadsMetadata: () =>
+        Effect.gen(function* () {
+          const db = yield* getDB;
+          return yield* tryStorage(async () => {
+            const allThreads = (await db.getAll(STORES.THREADS)) as ThreadHeader[];
+            return allThreads.map(toThreadMetadata);
           });
         }),
 

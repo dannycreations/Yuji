@@ -156,9 +156,7 @@ export const TagInput: FC<TagInputProps> = ({ tags, onChange, placeholder, maxLe
             addTag(e.currentTarget.value);
             e.currentTarget.value = '';
           } else if (e.key === 'Backspace' && !e.currentTarget.value && tags.length > 0) {
-            const next = [...tags];
-            next.pop();
-            onChange(next);
+            onChange(tags.slice(0, -1));
           }
         }}
         maxLength={maxLength}

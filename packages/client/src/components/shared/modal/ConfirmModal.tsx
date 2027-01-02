@@ -1,5 +1,3 @@
-import { Effect } from 'effect';
-
 import { ButtonInput } from '@yuji/client/components/shared/InputArea';
 import { Modal, ModalFooter, ModalHeader } from '@yuji/client/components/shared/modal/Modal';
 import { useStore, useStoreAction } from '@yuji/client/hooks/useStore';
@@ -13,8 +11,8 @@ export const ConfirmModal: FC = () => {
   const confirm = useStore((s) => s.confirm);
   const { title, message, confirmLabel = 'Confirm', id, variant = 'danger', isOpen } = confirm;
 
-  const onCancel = useStoreAction((s) => s.update((prev) => ({ ...prev, confirm: { ...prev.confirm, isOpen: false } })));
-  const onConfirm = useStoreAction((s) => (id ? s.executeConfirm(id) : Effect.void));
+  const onCancel = useStoreAction((s) => s.cancelConfirm());
+  const onConfirm = useStoreAction((s) => (id ? s.executeConfirm(id) : s.cancelConfirm()));
 
   return (
     <Modal isOpen={isOpen} onClose={onCancel} containerClassName="confirm-modal-container">

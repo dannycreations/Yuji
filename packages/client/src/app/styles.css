@@ -39,7 +39,6 @@
   --spacing-sidebar: 260px;
   --spacing-settings-sidebar: 220px;
   --spacing-settings: 500px;
-  --spacing-chat-max-width: 48rem;
   --spacing-notification: 350px;
 
   --max-width-settings: 800px;
@@ -182,7 +181,7 @@
   }
 
   .btn-primary {
-    @apply btn-pill bg-primary text-black hover:opacity-90 transition-opacity;
+    @apply btn-pill bg-primary text-background hover:opacity-90 transition-opacity;
   }
 
   .btn-secondary {
@@ -193,7 +192,7 @@
   }
 
   .btn-info {
-    @apply btn-pill bg-primary text-black hover:opacity-90 transition-opacity;
+    @apply btn-pill bg-primary text-background hover:opacity-90 transition-opacity;
   }
 
   .btn-warning {
@@ -207,10 +206,6 @@
   /* Common UI Components */
   .avatar-sm {
     @apply avatar-base w-6 h-6 text-xs font-medium;
-  }
-
-  .badge {
-    @apply badge-base;
   }
 
   .badge-outline {
@@ -455,7 +450,7 @@
   }
 
   .message-row {
-    @apply layout-chat-container py-3 flex gap-3 md:gap-3 text-text-primary;
+    @apply layout-chat-container py-3 flex gap-3 text-text-primary;
     &.user {
       @apply justify-end;
     }
@@ -969,10 +964,6 @@
   @apply btn-base p-2 text-text-secondary hover:text-text-primary hover:bg-surface rounded-lg disabled:opacity-30;
 }
 
-@utility badge-base {
-  @apply flex-center p-1 rounded text-xs font-bold uppercase tracking-wider;
-}
-
 @utility avatar-base {
   @apply flex-center rounded-full text-text-primary border border-separator transition-colors overflow-hidden flex-shrink-0;
   @apply w-8 h-8;
@@ -984,14 +975,6 @@
 
 @utility empty-state-base {
   @apply flex-center flex-col text-text-tertiary bg-line rounded-xl border border-dashed border-separator;
-}
-
-@utility empty-state-icon {
-  @apply mb-2 opacity-50;
-}
-
-@utility empty-state-text {
-  @apply text-sm;
 }
 
 /* Chat & Content */

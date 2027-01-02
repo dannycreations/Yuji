@@ -111,9 +111,11 @@ export const sortThreadsByDate = <T extends ThreadMetadata | Thread>(threads: T[
 
 export const getMessagePath = (thread: Thread, messageId: string): ReadonlyArray<ThreadMessage> => {
   const path: ThreadMessage[] = [];
+  const visited = new Set<string>();
   let currentId: string | undefined = messageId;
 
-  while (currentId) {
+  while (currentId && !visited.has(currentId)) {
+    visited.add(currentId);
     const msg: ThreadMessage | undefined = thread.messages[currentId];
     if (!msg) {
       break;
@@ -145,6 +147,7 @@ export const getDescendantIds = (messages: Record<string, ThreadMessage>, rootId
   }
 
   const results: string[] = [];
+  const visited = new Set<string>([rootId]);
   const stack: string[] = [rootId];
   while (stack.length > 0) {
     const currentId = stack.pop()!;
@@ -152,7 +155,10 @@ export const getDescendantIds = (messages: Record<string, ThreadMessage>, rootId
     const children = parentToChildren.get(currentId);
     if (children) {
       for (const childId of children) {
-        stack.push(childId);
+        if (!visited.has(childId)) {
+          visited.add(childId);
+          stack.push(childId);
+        }
       }
     }
   }
@@ -222,6 +228,7 @@ export const findVersionLeaf = (thread: Thread, versionId: string): string => {
   }
 
   const roleToAvoid = versionMsg.role;
+  const visited = new Set<string>([versionId]);
   let currentId = versionId;
   let isFirstStep = true;
 
@@ -237,6 +244,9 @@ export const findVersionLeaf = (thread: Thread, versionId: string): string => {
 
     for (let i = 0; i < children.length; i++) {
       const childId = children[i];
+      if (visited.has(childId)) {
+        continue;
+      }
       const child = thread.messages[childId];
       if (!child) {
         continue;
@@ -255,6 +265,7 @@ export const findVersionLeaf = (thread: Thread, versionId: string): string => {
     if (!bestChildId) {
       break;
     }
+    visited.add(bestChildId);
     currentId = bestChildId;
     isFirstStep = false;
   }
@@ -281,33 +292,22 @@ export const branchThreadPath = (
 } => {
   const path = getMessagePath(sourceThread, messageId);
   const branchedMessages: Record<string, ThreadMessage> = {};
-  const idMap = new Map<string, string>();
+  const ids = path.map(() => randomId());
 
   for (let i = 0; i < path.length; i++) {
     const m = path[i];
-    const newMsgId = randomId();
-    idMap.set(m.id, newMsgId);
-
-    const newParentId = m.parentId ? idMap.get(m.parentId) : undefined;
+    const newMsgId = ids[i];
     branchedMessages[newMsgId] = {
       ...m,
       id: newMsgId,
-      parentId: newParentId,
-      childrenIds: [],
+      parentId: i > 0 ? ids[i - 1] : undefined,
+      childrenIds: i + 1 < path.length ? [ids[i + 1]] : [],
     };
-
-    if (newParentId) {
-      const parent = branchedMessages[newParentId];
-      branchedMessages[newParentId] = {
-        ...parent,
-        childrenIds: parent.childrenIds ? [...parent.childrenIds, newMsgId] : [newMsgId],
-      };
-    }
   }
 
   return {
     branchedMessages,
-    newActiveMessageId: idMap.get(messageId) || '',
+    newActiveMessageId: ids[ids.length - 1] ?? '',
   };
 };
 
