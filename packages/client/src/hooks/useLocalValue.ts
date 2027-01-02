@@ -11,6 +11,10 @@ export const useLocalValue = <T extends HTMLInputElement | HTMLTextAreaElement>(
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
     setLocalValue(value ?? '');
   }, [value]);
 
@@ -24,7 +28,10 @@ export const useLocalValue = <T extends HTMLInputElement | HTMLTextAreaElement>(
       // The input is controlled, so the live event would report the newest
       // value by the time the debounce fires. Pin the value at keystroke time.
       const eventAtKeystroke = { ...e, target: { ...e.target, value: newValue } } as unknown as ChangeEvent<T>;
-      timeoutRef.current = setTimeout(() => onChange?.(eventAtKeystroke), debounceMs);
+      timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
+        onChange?.(eventAtKeystroke);
+      }, debounceMs);
     } else {
       onChange?.(e);
     }

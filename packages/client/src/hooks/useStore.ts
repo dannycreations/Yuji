@@ -26,43 +26,28 @@ const useStableCallback = <A extends unknown[], R>(callback: (...args: A) => R) 
   return useCallback((...args: A) => ref.current(...args), []);
 };
 
-const runReported = <Success, Error, Requirements extends YujiEnv>(errorPrefix: string, effect: Effect.Effect<Success, Error, Requirements>) =>
+const runReported = <Success, Error, Requirements extends YujiEnv>(
+  errorPrefix: string,
+  effect: Effect.Effect<Success, Error, Requirements>,
+): Promise<Success | undefined> =>
   YujiRuntime.runPromise(
     effect.pipe(
       Effect.catchCause((cause) => {
-        if (Cause.hasInterruptsOnly(cause)) return Effect.void;
-        return reportError(errorPrefix, cause);
+        if (Cause.hasInterruptsOnly(cause)) return Effect.succeed(undefined);
+        return reportError(errorPrefix, cause).pipe(Effect.map(() => undefined));
       }),
     ),
   );
 
-export const useStore = <T>(selector: (state: AppRuntimeState) => T, isEqual: (a: T, b: T) => boolean = Object.is): T => {
+export const useStore = <T>(selector: (state: AppRuntimeState) => T): T => {
   const store = useStoreService();
 
-  // Call sites pass inline arrow selectors, so the selector identity changes every
-  // render. Reading it through a stable callback keeps getSnapshot and subscribe
-  // referentially stable, which stops useSyncExternalStore from resubscribing on
-  // every render while still always reading the latest selector.
+  // Call sites pass inline arrow selectors, so reading through a stable callback
+  // keeps getSnapshot referentially stable while always running the latest selector.
   const stableSelector = useStableCallback(selector);
-
   const getSnapshot = useCallback(() => stableSelector(store.getSnapshot()), [store, stableSelector]);
 
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => {
-      let lastValue = getSnapshot();
-
-      return store.subscribe(() => {
-        const nextValue = getSnapshot();
-        if (!isEqual(lastValue, nextValue)) {
-          lastValue = nextValue;
-          onStoreChange();
-        }
-      });
-    },
-    [store, getSnapshot, isEqual],
-  );
-
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
 };
 
 export const useRuntimeAction = <A extends unknown[], Success, Error, Requirements extends YujiEnv>(

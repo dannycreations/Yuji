@@ -18,15 +18,13 @@ export const DeleteFile = defineTool(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       return yield* forEachFile(files, ({ path }) =>
-        Effect.gen(function* () {
-          const exists = yield* fs.exists(path);
-          if (!exists) {
-            return { path, error: `Path not found: ${path}` };
-          }
-
-          yield* fs.remove(path, { recursive: true });
-          return { path, status: 'success' };
-        }),
+        fs.remove(path, { recursive: true }).pipe(
+          Effect.map(() => ({ path, status: 'success' as const })),
+          Effect.catchIf(
+            (error) => error.reason._tag === 'NotFound',
+            () => Effect.succeed({ path, error: `Path not found: ${path}` }),
+          ),
+        ),
       );
     }),
 );

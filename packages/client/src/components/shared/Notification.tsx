@@ -7,6 +7,8 @@ import { useStore, useStoreAction } from '@yuji/client/hooks/useStore';
 import type { CSSProperties } from 'react';
 import type { Notification as NotificationSchema } from '@yuji/client/app/Schema';
 
+const TOAST_DURATION_MS = 5000;
+
 const TOAST_VARIANT = {
   error: {
     icon: AlertCircle,
@@ -27,18 +29,12 @@ const TOAST_VARIANT = {
 } as const;
 
 const ToastItem = ({ notification, onDismiss }: { notification: NotificationSchema; onDismiss: (id: string) => void }) => {
-  const duration = 5000;
   const { icon: IconComponent, variantClass } = TOAST_VARIANT[notification.type];
-  const handleClose = () => onDismiss(notification.id);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      handleClose();
-    }, duration);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [notification.id, notification.timestamp]);
+    const timer = setTimeout(() => onDismiss(notification.id), TOAST_DURATION_MS);
+    return () => clearTimeout(timer);
+  }, [notification.id, notification.timestamp, onDismiss]);
 
   return (
     <div className={cn('toast-container', variantClass)}>
@@ -48,12 +44,12 @@ const ToastItem = ({ notification, onDismiss }: { notification: NotificationSche
 
       <div className="toast-message">{notification.message}</div>
 
-      <button onClick={handleClose} className="toast-dismiss-btn">
+      <button onClick={() => onDismiss(notification.id)} className="toast-dismiss-btn">
         <X size={16} />
       </button>
 
       <div className="toast-progress-track">
-        <div key={notification.timestamp} className="toast-progress-line" style={{ '--duration': `${duration}ms` } as CSSProperties} />
+        <div key={notification.timestamp} className="toast-progress-line" style={{ '--duration': `${TOAST_DURATION_MS}ms` } as CSSProperties} />
       </div>
     </div>
   );

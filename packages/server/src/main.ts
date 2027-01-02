@@ -9,38 +9,35 @@ import { EXTERNAL_TOOL_LIST, TOOL_LIST } from '@yuji/server/tools/index';
 
 import type { ToolExecuteResponse } from '@yuji/client/app/Schema';
 
-const ToolsRoute = HttpRouter.add(
-  'GET',
-  '/tools',
-  Effect.gen(function* () {
-    const toolDefinitions = Object.values(EXTERNAL_TOOL_LIST).map((t) => t.definition);
-    return yield* HttpServerResponse.json(toolDefinitions);
-  }),
-);
+const TOOL_DEFINITIONS = Object.values(EXTERNAL_TOOL_LIST).map((t) => t.definition);
+const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_file', 'search_file', 'system_info']);
+
+const ToolsRoute = HttpRouter.add('GET', '/tools', HttpServerResponse.json(TOOL_DEFINITIONS));
 
 const ExecuteToolsRoute = HttpRouter.add(
   'POST',
   '/tools/execute',
   Effect.gen(function* () {
     const calls = yield* HttpServerRequest.schemaBodyJson(ToolExecuteRequest);
+    const isReadOnlyBatch = calls.every((item) => READ_ONLY_TOOL_NAMES.has(item.name));
 
-    const results = yield* Effect.all(
-      calls.map((item) =>
-        Effect.gen(function* () {
-          const tool = TOOL_LIST[item.name];
-          if (!tool) {
-            return {
-              id: item.id,
-              error: `Tool not found: ${item.name}`,
-            };
-          }
+    const results = yield* Effect.forEach(
+      calls,
+      (item) => {
+        const tool = Object.hasOwn(TOOL_LIST, item.name) ? TOOL_LIST[item.name] : undefined;
+        if (!tool) {
+          return Effect.succeed({
+            id: item.id,
+            error: `Tool not found: ${item.name}`,
+          });
+        }
 
-          return yield* tool.execute(item.arguments).pipe(
-            Effect.map((result) => ({ id: item.id, result })),
-            Effect.catch((e) => Effect.succeed({ id: item.id, error: String(e) })),
-          );
-        }),
-      ),
+        return tool.execute(item.arguments).pipe(
+          Effect.map((result) => ({ id: item.id, result })),
+          Effect.catch((e) => Effect.succeed({ id: item.id, error: String(e) })),
+        );
+      },
+      { concurrency: isReadOnlyBatch ? 'unbounded' : 1 },
     );
 
     return yield* HttpServerResponse.json(results as ToolExecuteResponse);

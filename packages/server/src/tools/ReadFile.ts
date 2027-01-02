@@ -21,15 +21,13 @@ export const ReadFile = defineTool(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       return yield* forEachFile(files, ({ path }) =>
-        Effect.gen(function* () {
-          const exists = yield* fs.exists(path);
-          if (!exists) {
-            return { path, error: `File not found: ${path}` };
-          }
-
-          const content = yield* fs.readFileString(path);
-          return { path, content };
-        }),
+        fs.readFileString(path).pipe(
+          Effect.map((content) => ({ path, content })),
+          Effect.catchIf(
+            (error) => error.reason._tag === 'NotFound',
+            () => Effect.succeed({ path, error: `File not found: ${path}` }),
+          ),
+        ),
       );
     }),
 );

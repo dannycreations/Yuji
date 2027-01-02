@@ -5,11 +5,13 @@ import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'reac
 import { MODE_LIST } from '@yuji/client/app/Constant';
 import { Dropdown, DropdownItem } from '@yuji/client/components/shared/Dropdown';
 import { ButtonInput, SearchInput } from '@yuji/client/components/shared/InputArea';
-import { getFilteredModels, getModelName } from '@yuji/client/helpers/ModelHelper';
+import { getFilteredModels } from '@yuji/client/helpers/ModelHelper';
 import { useStore } from '@yuji/client/hooks/useStore';
+import { toTitleCase } from '@yuji/client/utilities/CommonUtil';
 
 import type { LucideIcon } from 'lucide-react';
 import type { ChangeEvent, ComponentProps, FC, ReactNode, RefObject } from 'react';
+import type { Mode } from '@yuji/client/app/Schema';
 
 interface PickerItemProps {
   readonly title: ReactNode;
@@ -58,7 +60,7 @@ interface ModeItemProps {
   readonly isOpen: boolean;
   readonly triggerRef: RefObject<HTMLElement | null>;
   readonly className?: string;
-  readonly onSelect: (mode: 'chat' | 'agent') => void;
+  readonly onSelect: (mode: Mode) => void;
   readonly onClose: () => void;
   readonly ignoreRef?: RefObject<HTMLElement | null>;
 }
@@ -103,8 +105,7 @@ interface ModelPickerProps {
 
 export const ModelPicker: FC<ModelPickerProps> = ({ isOpen, triggerRef, currentModel, onSelect, onClose, className, ignoreRef }) => {
   const availableModels = useStore((s) => s.availableModels);
-  const settings = useStore((s) => s.settings);
-  const disabledModels = settings.disabledModels;
+  const disabledModels = useStore((s) => s.settings.disabledModels);
 
   const [search, setSearch] = useState('');
 
@@ -120,7 +121,7 @@ export const ModelPicker: FC<ModelPickerProps> = ({ isOpen, triggerRef, currentM
         {filtered.map((model) => (
           <PickerItem
             key={model.id}
-            title={getModelName(availableModels, model.id)}
+            title={toTitleCase(model.name)}
             description={model.id}
             icon={Cpu}
             iconColor={model.color}

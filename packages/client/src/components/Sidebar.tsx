@@ -9,20 +9,21 @@ import { Dropdown, DropdownItem } from '@yuji/client/components/shared/Dropdown'
 import { ButtonInput, SearchInput } from '@yuji/client/components/shared/InputArea';
 import { ModePicker } from '@yuji/client/components/shared/PickerArea';
 import { getFlattenedThreads, sortThreadsByDate } from '@yuji/client/helpers/ThreadHelper';
-import { useClickOutside } from '@yuji/client/hooks/useClickOutside';
 import { useChatAction, useStore, useStoreAction } from '@yuji/client/hooks/useStore';
-import { getFirstChar, shallowEqual } from '@yuji/client/utilities/CommonUtil';
+import { getFirstChar } from '@yuji/client/utilities/CommonUtil';
 
 import type { FC } from 'react';
-import type { ConfirmOptions } from '@yuji/client/app/Schema';
+import type { ConfirmOptions, Mode } from '@yuji/client/app/Schema';
+
+const MODE_ICON_MAP = Object.fromEntries(MODE_LIST.map((m) => [m.id, m.icon])) as Record<Mode, (typeof MODE_LIST)[number]['icon']>;
 
 export const Sidebar: FC = () => {
-  const threads = useStore((s) => s.threads, shallowEqual);
+  const threads = useStore((s) => s.threads);
   const userName = useStore((s) => s.settings.personalisation.userName);
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const pinnedThreadIds = useStore((s) => s.pinnedThreadIds, shallowEqual);
+  const pinnedThreadIds = useStore((s) => s.pinnedThreadIds);
   const isSidebarOpen = useStore((s) => s.isSidebarOpen);
-  const backgroundThreadIds = useStore((s) => s.backgroundThreadIds, shallowEqual);
+  const backgroundThreadIds = useStore((s) => s.backgroundThreadIds);
 
   const setActiveThread = useStoreAction((s, id: string | null) => s.setActiveThread(id));
   const loadMoreThreads = useStoreAction((s) => s.loadMoreThreads());
@@ -31,7 +32,7 @@ export const Sidebar: FC = () => {
   const toggleSetting = useStoreAction((s) => s.toggle('isSettingOpen'));
   const showConfirm = useStoreAction((s, config: ConfirmOptions) => s.setConfirm(config));
 
-  const onCreateThread = useChatAction((c, mode?: 'chat' | 'agent') => c.createThread(mode));
+  const onCreateThread = useChatAction((c, mode?: Mode) => c.createThread(mode));
   const onDeleteThreads = useChatAction((c, id: string) => c.deleteThreads(id));
 
   const handleTogglePin = useStoreAction((s, id: string) => s.togglePin(id));
@@ -40,9 +41,7 @@ export const Sidebar: FC = () => {
   const [showModePicker, setShowModePicker] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
 
-  useClickOutside(pickerRef, () => setShowModePicker(false));
-
-  const handleModeSelect = (mode: 'chat' | 'agent') => {
+  const handleModeSelect = (mode: Mode) => {
     setShowModePicker(false);
     onCreateThread(mode);
   };
@@ -52,6 +51,9 @@ export const Sidebar: FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
 
   useEffect(() => {
+    if (!searchQuery.trim()) {
+      return;
+    }
     searchThreads(searchQuery);
   }, [searchQuery, searchThreads]);
 
@@ -59,6 +61,17 @@ export const Sidebar: FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [isScrolling, setIsScrolling] = useState(false);
   const scrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
+  const backgroundSet = useMemo(() => new Set(backgroundThreadIds), [backgroundThreadIds]);
 
   const flattenedThreads = useMemo(() => {
     const sorted = sortThreadsByDate(Object.values(threads));
@@ -81,9 +94,7 @@ export const Sidebar: FC = () => {
   const lastRenderedIndex = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : -1;
 
   useEffect(() => {
-    const isLastItemVisible = lastRenderedIndex >= 0 && lastRenderedIndex === flattenedThreads.length - 1;
-
-    if (!isLastItemVisible) {
+    if (lastRenderedIndex < 0 || lastRenderedIndex !== flattenedThreads.length - 1) {
       return;
     }
 
@@ -145,7 +156,7 @@ export const Sidebar: FC = () => {
           ref={scrollContainerRef}
           onScroll={() => {
             setIsScrolling(true);
-            if (scrollTimerRef.current) {
+            if (scrollTimerRef.current !== null) {
               window.clearTimeout(scrollTimerRef.current);
             }
             scrollTimerRef.current = window.setTimeout(() => {
@@ -175,7 +186,13 @@ export const Sidebar: FC = () => {
                     </h3>
                   );
                 }
+
                 const { thread } = item;
+                const ModeIcon = MODE_ICON_MAP[thread.mode];
+                const isBackground = backgroundSet.has(thread.id);
+                const isPinned = pinnedSet.has(thread.id);
+                const isMenuOpen = menuOpenId === thread.id;
+
                 return (
                   <div
                     key={virtualRow.key}
@@ -185,37 +202,33 @@ export const Sidebar: FC = () => {
                     onClick={() => setActiveThread(thread.id)}
                   >
                     <div className="sidebar-thread-title flex items-center gap-2">
-                      {(() => {
-                        const modeInfo = MODE_LIST.find((m) => m.id === thread.mode);
-                        const ModeIcon = modeInfo?.icon;
-                        return ModeIcon && <ModeIcon size={14} className="text-text-tertiary flex-shrink-0" />;
-                      })()}
+                      {ModeIcon && <ModeIcon size={14} className="text-text-tertiary flex-shrink-0" />}
                       <span className="block truncate">{thread.title}</span>
                     </div>
 
                     <div className="sidebar-thread-indicator-wrapper">
-                      {backgroundThreadIds.includes(thread.id) && (
-                        <div className={cn('flex items-center transition-opacity', menuOpenId === thread.id ? 'opacity-0' : 'group-hover:opacity-0')}>
+                      {isBackground && (
+                        <div className={cn('flex items-center transition-opacity', isMenuOpen ? 'opacity-0' : 'group-hover:opacity-0')}>
                           <div className="sidebar-activity-indicator" />
                         </div>
                       )}
 
-                      {!backgroundThreadIds.includes(thread.id) && pinnedThreadIds.includes(thread.id) && (
+                      {!isBackground && isPinned && (
                         <div
                           className={cn(
                             'flex items-center text-text-tertiary transition-opacity',
-                            menuOpenId === thread.id ? 'opacity-0' : 'group-hover:opacity-0',
+                            isMenuOpen ? 'opacity-0' : 'group-hover:opacity-0',
                           )}
                         >
                           <Pin size={16} className="rotate-45" />
                         </div>
                       )}
                       <ButtonInput
-                        ref={menuOpenId === thread.id ? menuTriggerRef : null}
-                        className={cn('sidebar-thread-action-btn', menuOpenId === thread.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}
+                        ref={isMenuOpen ? menuTriggerRef : null}
+                        className={cn('sidebar-thread-action-btn', isMenuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100')}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setMenuOpenId(menuOpenId === thread.id ? null : thread.id);
+                          setMenuOpenId(isMenuOpen ? null : thread.id);
                         }}
                       >
                         <MoreHorizontal size={16} />
@@ -245,8 +258,8 @@ export const Sidebar: FC = () => {
           <Dropdown isOpen={true} triggerRef={menuTriggerRef} onClose={() => setMenuOpenId(null)}>
             <DropdownItem
               icon={Pin}
-              iconClassName={cn(pinnedThreadIds.includes(menuOpenId) && 'rotate-45')}
-              label={pinnedThreadIds.includes(menuOpenId) ? 'Unpin' : 'Pin'}
+              iconClassName={cn(pinnedSet.has(menuOpenId) && 'rotate-45')}
+              label={pinnedSet.has(menuOpenId) ? 'Unpin' : 'Pin'}
               onClick={() => {
                 setMenuOpenId(null);
                 handleTogglePin(menuOpenId);
@@ -276,7 +289,7 @@ export const Sidebar: FC = () => {
                 setMenuOpenId(null);
                 showConfirm({
                   title: 'Delete chat?',
-                  message: `This will delete **${menuThreadMetadata?.title}** permanently.`,
+                  message: `This will delete **${menuThreadMetadata.title}** permanently.`,
                   confirmLabel: 'Delete',
                   onConfirm: () => onDeleteThreads(menuOpenId),
                   variant: 'danger',

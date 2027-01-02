@@ -6,14 +6,15 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { INITIAL_SUGGESTIONS, SEARCH_INSTRUCTION } from '@yuji/client/app/Constant';
 import { ChatInput } from '@yuji/client/components/chat/ChatInput';
 import { ChatMessageBubble } from '@yuji/client/components/chat/ChatMessageBubble';
-import { getBlockVersions, getVisibleMessages } from '@yuji/client/helpers/ThreadHelper';
+import { getBlockVersions, getVisibleMessages, hasKeys } from '@yuji/client/helpers/ThreadHelper';
 import { getGreeting } from '@yuji/client/helpers/UserHelper';
 import { useResizeObserver } from '@yuji/client/hooks/useResizeObserver';
 import { useChatAction, useStore, useStoreAction } from '@yuji/client/hooks/useStore';
-import { shallowEqual } from '@yuji/client/utilities/CommonUtil';
 
 import type { FC } from 'react';
 import type { Attachment, Thread, ThreadMessage } from '@yuji/client/app/Schema';
+
+const EMPTY_SIBLINGS: readonly string[] = [];
 
 interface MessageItemProps {
   readonly index: number;
@@ -25,7 +26,34 @@ interface MessageItemProps {
 }
 
 const MessageItem: FC<MessageItemProps> = ({ index, message, activeThread, isLoading, isLast, measureElement }) => {
-  const siblings = useMemo(() => getBlockVersions(activeThread, message.id), [activeThread, message.id]);
+  const parentChildren = message.parentId ? activeThread.messages[message.parentId]?.childrenIds : undefined;
+  const prevSiblingsRef = useRef<readonly string[]>(EMPTY_SIBLINGS);
+  const prevParentChildrenRef = useRef<readonly string[] | undefined>(undefined);
+  const prevMessageRoleRef = useRef(message.role);
+
+  const siblings = useMemo(() => {
+    if (
+      message.parentId &&
+      prevSiblingsRef.current !== EMPTY_SIBLINGS &&
+      parentChildren === prevParentChildrenRef.current &&
+      message.role === prevMessageRoleRef.current
+    ) {
+      return prevSiblingsRef.current;
+    }
+
+    const next = getBlockVersions(activeThread, message.id);
+    const prev = prevSiblingsRef.current;
+    if (prev.length === next.length && prev.every((id, i) => id === next[i])) {
+      prevParentChildrenRef.current = parentChildren;
+      prevMessageRoleRef.current = message.role;
+      return prev;
+    }
+
+    prevSiblingsRef.current = next;
+    prevParentChildrenRef.current = parentChildren;
+    prevMessageRoleRef.current = message.role;
+    return next;
+  }, [activeThread, message.id, message.parentId, message.role, parentChildren]);
 
   return (
     <div ref={measureElement} data-index={index} className="w-full">
@@ -41,7 +69,7 @@ const MessageItem: FC<MessageItemProps> = ({ index, message, activeThread, isLoa
 
 export const ChatInterface: FC = () => {
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const activeThread = useStore((s) => s.activeThread, shallowEqual);
+  const activeThread = useStore((s) => s.activeThread);
   const showSuggestions = useStore((s) => s.settings.showSuggestions);
   const userName = useStore((s) => s.settings.personalisation.userName);
 
@@ -66,7 +94,7 @@ export const ChatInterface: FC = () => {
   const lastThreadId = useRef<string | null>(null);
 
   const isTransitioning = activeThreadId && (!activeThread || activeThread.id !== activeThreadId);
-  const isEmpty = !activeThread || Object.keys(activeThread.messages).length === 0;
+  const isEmpty = !activeThread || !hasKeys(activeThread.messages);
 
   const virtualizer = useVirtualizer({
     count: visibleMessages.length,
@@ -108,19 +136,7 @@ export const ChatInterface: FC = () => {
 
   // Handle initial scroll and ready state
   useLayoutEffect(() => {
-    if (!containerHeight) {
-      return;
-    }
-
-    if (isTransitioning) {
-      return;
-    }
-
-    if (isEmpty) {
-      return;
-    }
-
-    if (isReady) {
+    if (!containerHeight || isTransitioning || isEmpty || isReady) {
       return;
     }
 
@@ -135,23 +151,10 @@ export const ChatInterface: FC = () => {
 
   // Keep scroll at bottom when content changes or during streaming
   useLayoutEffect(() => {
-    if (!isReady) {
+    if (!isReady || !isAtBottomRef.current || isTransitioning || visibleMessages.length === 0) {
       return;
     }
 
-    if (!isAtBottomRef.current) {
-      return;
-    }
-
-    if (isTransitioning) {
-      return;
-    }
-
-    if (visibleMessages.length === 0) {
-      return;
-    }
-
-    // Use scrollToIndex for more stable behavior with virtualization
     virtualizer.scrollToIndex(visibleMessages.length - 1, { align: 'end' });
   }, [totalSize, visibleMessages.length, isReady, isTransitioning, virtualizer]);
 
@@ -163,8 +166,7 @@ export const ChatInterface: FC = () => {
         onScroll={(e) => {
           const el = e.currentTarget;
           // Use a slightly larger threshold for virtualization stability
-          const isAtBottom = el.scrollHeight - el.scrollTop <= el.clientHeight + 100;
-          isAtBottomRef.current = isAtBottom;
+          isAtBottomRef.current = el.scrollHeight - el.scrollTop <= el.clientHeight + 100;
         }}
       >
         {isTransitioning ? null : isEmpty ? (

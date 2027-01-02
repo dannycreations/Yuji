@@ -11,7 +11,24 @@ import { useCopy } from '@yuji/client/hooks/useCopy';
 import { useStore } from '@yuji/client/hooks/useStore';
 import { downloadFile, randomId } from '@yuji/client/utilities/CommonUtil';
 
-import type { FC } from 'react';
+import type { CSSProperties, FC } from 'react';
+
+const SYNTAX_CUSTOM_STYLE: CSSProperties = {
+  margin: 0,
+  borderRadius: 0,
+  background: 'transparent',
+  padding: '0.75rem',
+  fontSize: 'var(--font-size-xs)',
+  lineHeight: 'inherit',
+  fontFamily: 'var(--font-sans)',
+};
+
+const SYNTAX_CODE_TAG_PROPS = {
+  style: {
+    background: 'transparent',
+    fontFamily: 'inherit',
+  },
+};
 
 interface CodeBlockProps {
   readonly language: string;
@@ -31,10 +48,6 @@ const BaseMessageBlock: FC<BaseMessageBlockProps> = ({ label, value, children, o
   const [copied, setCopy] = useCopy();
   const [isCollapsed, setIsCollapsed] = useState(!expandCodeblock);
 
-  const handleCopy = () => {
-    setCopy(value);
-  };
-
   return (
     <div className="code-block-container">
       <div className={cn('code-block-header', isCollapsed ? 'collapsed' : 'expanded')} onClick={() => setIsCollapsed(!isCollapsed)}>
@@ -45,7 +58,7 @@ const BaseMessageBlock: FC<BaseMessageBlockProps> = ({ label, value, children, o
           <span className="code-block-header-label">{label}</span>
         </div>
         <div className="flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-          <button onClick={handleCopy} className="code-block-header-btn" title={copied ? 'Copied' : 'Copy'}>
+          <button onClick={() => setCopy(value)} className="code-block-header-btn" title={copied ? 'Copied' : 'Copy'}>
             {copied ? <Check size={14} className="code-block-header-btn-copy" /> : <Copy size={14} />}
           </button>
           {onFullscreen && (
@@ -75,21 +88,8 @@ const CodeBlock: FC<CodeBlockProps> = memo(({ language, value }) => {
         style={theme === 'dark' ? oneDark : oneLight}
         language={language}
         PreTag="div"
-        customStyle={{
-          margin: 0,
-          borderRadius: 0,
-          background: 'transparent',
-          padding: '0.75rem',
-          fontSize: 'var(--font-size-xs)',
-          lineHeight: 'inherit',
-          fontFamily: 'var(--font-sans)',
-        }}
-        codeTagProps={{
-          style: {
-            background: 'transparent',
-            fontFamily: 'inherit',
-          },
-        }}
+        customStyle={SYNTAX_CUSTOM_STYLE}
+        codeTagProps={SYNTAX_CODE_TAG_PROPS}
         wrapLongLines={true}
       >
         {value}
@@ -100,24 +100,31 @@ const CodeBlock: FC<CodeBlockProps> = memo(({ language, value }) => {
 
 const mermaidCache = new Map<string, string>();
 const MAX_CACHED_DIAGRAMS = 100;
+let initializedMermaidTheme: 'dark' | 'light' | null = null;
 
 const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
   const theme = useStore((s) => s.settings.theme);
-  const [svg, setSvg] = useState<string>(() => mermaidCache.get(`${theme}-${code}`) || '');
+  const cacheKey = `${theme}-${code}`;
+  const [svg, setSvg] = useState<string>(() => mermaidCache.get(cacheKey) || '');
   const [error, setError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
-    const cached = mermaidCache.get(`${theme}-${code}`);
+    const cached = mermaidCache.get(cacheKey);
     if (cached) {
       setSvg(cached);
+      setError(null);
       return;
     }
 
     let isMounted = true;
     const render = async () => {
       try {
-        mermaid.initialize(MERMAID_CONFIG(theme));
+        if (initializedMermaidTheme !== theme) {
+          mermaid.initialize(MERMAID_CONFIG[theme]);
+          initializedMermaidTheme = theme;
+        }
+
         const id = `mermaid-${randomId(8)}`;
         const { svg: renderedSvg } = await mermaid.render(id, code);
 
@@ -126,10 +133,13 @@ const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
         }
 
         if (mermaidCache.size >= MAX_CACHED_DIAGRAMS) {
-          mermaidCache.clear();
+          const oldestKey = mermaidCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            mermaidCache.delete(oldestKey);
+          }
         }
 
-        mermaidCache.set(`${theme}-${code}`, renderedSvg);
+        mermaidCache.set(cacheKey, renderedSvg);
         setSvg(renderedSvg);
         setError(null);
       } catch (err) {
@@ -147,7 +157,7 @@ const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
     return () => {
       isMounted = false;
     };
-  }, [code, theme]);
+  }, [code, theme, cacheKey]);
 
   const handleFullscreen = useCallback(() => setIsFullscreen(true), []);
   const handleCloseFullscreen = useCallback(() => setIsFullscreen(false), []);

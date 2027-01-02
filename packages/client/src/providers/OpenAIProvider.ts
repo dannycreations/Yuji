@@ -113,7 +113,7 @@ export const OpenAIProviderLive = Layer.effect(
           messages: createApiMessages(messages, systemPrompt),
           temperature: config.temperature,
           stream: true,
-          tools: config.tools,
+          ...(config.tools && config.tools.length > 0 ? { tools: config.tools } : {}),
         };
 
         return HttpClientRequest.post(`${settings.baseUrl}/chat/completions`).pipe(
@@ -142,7 +142,7 @@ export const OpenAIProviderLive = Layer.effect(
 
                       try {
                         const data = JSON.parse(trimmed.slice(6));
-                        const delta = data.choices[0]?.delta;
+                        const delta = data.choices?.[0]?.delta;
 
                         if (!delta) {
                           return Option.none();

@@ -4,63 +4,49 @@ import { Effect, FileSystem } from 'effect';
 
 export const getFriendlyOSName = (): string => {
   const platform = os.platform();
-  const release = os.release();
-
-  if (platform === 'win32') {
-    return 'Windows';
+  switch (platform) {
+    case 'win32':
+      return 'Windows';
+    case 'darwin':
+      return 'macOS';
+    case 'linux':
+      return 'Linux';
+    default:
+      return `${platform} ${os.release()}`;
   }
-
-  if (platform === 'darwin') {
-    return 'macOS';
-  }
-
-  if (platform === 'linux') {
-    return 'Linux';
-  }
-
-  return `${platform} ${release}`;
 };
 
 export const getAvailableShells = (): Effect.Effect<string[], never, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const platform = os.platform();
-    const shells: string[] = [];
-
     const exists = (candidate: string) => fs.exists(candidate).pipe(Effect.catch(() => Effect.succeed(false)));
+
+    const candidates = new Set<string>();
 
     if (platform === 'win32') {
       const systemRoot = process.env['SystemRoot'] || 'C:\\Windows';
-      const candidates = [
-        path.join(systemRoot, 'System32', 'cmd.exe'),
-        path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-        path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'),
-      ];
-
-      for (const shell of candidates) {
-        if (yield* exists(shell)) {
-          shells.push(shell);
-        }
-      }
+      candidates.add(path.join(systemRoot, 'System32', 'cmd.exe'));
+      candidates.add(path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+      candidates.add(path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'PowerShell', '7', 'pwsh.exe'));
     } else {
-      const candidates = ['/bin/bash', '/bin/zsh', '/bin/sh', '/usr/bin/bash', '/usr/bin/zsh'];
-      for (const shell of candidates) {
-        if (yield* exists(shell)) {
-          shells.push(shell);
-        }
+      for (const shell of ['/bin/bash', '/bin/zsh', '/bin/sh', '/usr/bin/bash', '/usr/bin/zsh']) {
+        candidates.add(shell);
       }
 
-      if (yield* exists('/etc/shells')) {
-        const content = yield* fs.readFileString('/etc/shells', 'utf8').pipe(Effect.orElseSucceed(() => ''));
-        const lines = content.split('\n');
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (trimmed && !trimmed.startsWith('#') && !shells.includes(trimmed) && (yield* exists(trimmed))) {
-            shells.push(trimmed);
-          }
+      const content = yield* fs.readFileString('/etc/shells', 'utf8').pipe(Effect.orElseSucceed(() => ''));
+      for (const line of content.split('\n')) {
+        const trimmed = line.trim();
+        if (trimmed && !trimmed.startsWith('#')) {
+          candidates.add(trimmed);
         }
       }
     }
+
+    const checks = yield* Effect.forEach(Array.from(candidates), (shell) => exists(shell).pipe(Effect.map((ok) => (ok ? shell : null))), {
+      concurrency: 'unbounded',
+    });
+    const shells = checks.filter((shell): shell is string => shell !== null);
 
     if (shells.length > 0) {
       return shells;

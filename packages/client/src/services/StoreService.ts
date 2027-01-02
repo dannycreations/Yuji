@@ -1,17 +1,23 @@
-import { Context, Effect, Layer, Result, Stream, SubscriptionRef } from 'effect';
+import { Context, Effect, Layer, Result } from 'effect';
 
 import { DEFAULT_SETTINGS } from '@yuji/client/app/Constant';
-import { AppRuntimeState, AppStoreState, GlobalSetting, Thread, ThreadMetadata } from '@yuji/client/app/Schema';
-import { ensureAgentCapableMode, ensureValidMode } from '@yuji/client/helpers/ThreadHelper';
+import { ensureAgentCapableMode, ensureValidMode, hasKeys } from '@yuji/client/helpers/ThreadHelper';
 import { StorageService } from '@yuji/client/services/StorageService';
 import { formatError, randomId } from '@yuji/client/utilities/CommonUtil';
 
-import type { ConfirmOptions } from '@yuji/client/app/Schema';
-
-type NotificationType = 'error' | 'warning' | 'info' | 'success';
+import type {
+  AppRuntimeState,
+  AppStoreState,
+  ConfirmOptions,
+  GlobalSetting,
+  Mode,
+  NotificationType,
+  Thread,
+  ThreadHeader,
+  ThreadMetadata,
+} from '@yuji/client/app/Schema';
 
 export interface StoreService {
-  readonly state: SubscriptionRef.SubscriptionRef<AppRuntimeState>;
   readonly getSnapshot: () => AppRuntimeState;
   readonly update: (f: (state: AppRuntimeState) => AppRuntimeState) => Effect.Effect<void, never>;
   readonly setActiveThread: (threadOrId: Thread | string | null) => Effect.Effect<void, never>;
@@ -29,11 +35,15 @@ export interface StoreService {
   readonly deleteDatabase: () => Effect.Effect<void, Error>;
   readonly subscribe: (onStoreChange: () => void) => () => void;
   readonly getThread: (id: string) => Effect.Effect<Thread | null, Error>;
+  readonly getThreads: (ids: ReadonlyArray<string>) => Effect.Effect<Record<string, Thread>, Error>;
+  readonly getThreadHeader: (id: string) => Effect.Effect<ThreadHeader | null, Error>;
 }
 
 export const StoreService = Context.Service<StoreService>('@services/StoreService');
 
 const MAX_NOTIFICATIONS = 5;
+const MAX_MEM_THREADS = 100;
+const THREAD_PAGE_SIZE = 30;
 
 const createNotification = (
   type: NotificationType,
@@ -53,6 +63,23 @@ const createNotification = (
 
   return [incoming, ...existing.filter((n) => !isSame(n))].slice(0, MAX_NOTIFICATIONS);
 };
+
+const isMetadataEqual = (a: AppRuntimeState, b: AppRuntimeState): boolean =>
+  a.activeThreadId === b.activeThreadId &&
+  a.settings === b.settings &&
+  a.availableModels === b.availableModels &&
+  a.availableTools === b.availableTools &&
+  a.pinnedThreadIds === b.pinnedThreadIds &&
+  a.backgroundThreadIds === b.backgroundThreadIds;
+
+const toAppStoreState = (s: AppRuntimeState): AppStoreState => ({
+  activeThreadId: s.activeThreadId,
+  settings: s.settings,
+  availableModels: s.availableModels,
+  availableTools: s.availableTools,
+  pinnedThreadIds: s.pinnedThreadIds,
+  backgroundThreadIds: s.backgroundThreadIds,
+});
 
 const INITIAL_STATE: AppRuntimeState = {
   threads: {},
@@ -74,12 +101,13 @@ const INITIAL_STATE: AppRuntimeState = {
   initializationError: undefined,
 };
 
-const MAX_MEM_THREADS = 100;
-
-const withValidMode = <T extends { mode?: string | null }>(item: T): T & { mode: 'chat' | 'agent' } => ({
+const withValidMode = <T extends { mode?: string | null }>(item: T): T & { mode: Mode } => ({
   ...item,
   mode: ensureValidMode(item.mode),
 });
+
+const withSettingsModel = (settings: GlobalSetting, model?: string): GlobalSetting =>
+  model && model !== settings.model ? { ...settings, model } : settings;
 
 const OnConfirmStore = new Map<string, () => void>();
 
@@ -91,21 +119,25 @@ export const StoreServiceLive = Layer.effect(
     const loadState = Effect.gen(function* () {
       const result = yield* Effect.all({
         metadata: storage.getMetadata(),
-        threadHeaders: storage.getThreadsMetadata({ limit: 30 }),
+        threadHeaders: storage.getThreadsMetadata({ limit: THREAD_PAGE_SIZE }),
       }).pipe(Effect.timeout('5 seconds'), Effect.sandbox, Effect.result);
 
       if (Result.isFailure(result)) {
         const err = formatError(result.failure);
         yield* Effect.logError('Database initialization failed:', err);
         return {
-          ...INITIAL_STATE,
-          initializationError: err,
+          state: { ...INITIAL_STATE, initializationError: err },
+          oldestCursor: null as number | null,
+          hasMoreThreads: false,
         };
       }
 
       const { metadata, threadHeaders } = result.success;
+      const oldestCursor = threadHeaders.length > 0 ? threadHeaders[threadHeaders.length - 1].updatedAt : null;
+      const hasMoreThreads = threadHeaders.length >= THREAD_PAGE_SIZE;
+
       if (!metadata) {
-        return INITIAL_STATE;
+        return { state: INITIAL_STATE, oldestCursor, hasMoreThreads };
       }
 
       const threads = Object.fromEntries(threadHeaders.map((h) => [h.id, withValidMode(h)]));
@@ -115,16 +147,23 @@ export const StoreServiceLive = Layer.effect(
       const activeThread = activeThreadId ? yield* storage.getThread(activeThreadId).pipe(Effect.catch(() => Effect.succeed(null))) : null;
 
       return {
-        ...INITIAL_STATE,
-        ...metadata,
-        settings: activeThread?.general.model ? { ...baseSettings, model: activeThread.general.model } : baseSettings,
-        activeThread: activeThread ? withValidMode(activeThread) : null,
-        threads,
+        state: {
+          ...INITIAL_STATE,
+          ...metadata,
+          settings: withSettingsModel(baseSettings, activeThread?.general.model),
+          activeThread: activeThread ? withValidMode(activeThread) : null,
+          threads,
+        },
+        oldestCursor,
+        hasMoreThreads,
       };
     });
 
-    const initialState = yield* loadState;
-    const state = yield* SubscriptionRef.make(initialState);
+    const loaded = yield* loadState;
+    let currentState: AppRuntimeState = loaded.state;
+    let oldestCursor: number | null = loaded.oldestCursor;
+    let hasMoreThreads = loaded.hasMoreThreads;
+    let isLoadingMore = false;
 
     const listeners = new Set<() => void>();
     const subscribe = (onStoreChange: () => void) => {
@@ -134,63 +173,114 @@ export const StoreServiceLive = Layer.effect(
       };
     };
 
-    // Notify listeners as soon as the state changes
-    yield* Effect.forkDetach(SubscriptionRef.changes(state).pipe(Stream.runForEach(() => Effect.sync(() => listeners.forEach((l) => l())))));
+    let pendingMetadata: AppStoreState | null = null;
+    let isSavingMetadata = false;
 
-    // Metadata (Debounced & Differential)
-    yield* Effect.forkDetach(
-      SubscriptionRef.changes(state).pipe(
-        Stream.drop(1),
-        Stream.map(
-          (s) =>
-            ({
-              activeThreadId: s.activeThreadId,
-              settings: s.settings,
-              availableModels: s.availableModels,
-              availableTools: s.availableTools,
-              pinnedThreadIds: s.pinnedThreadIds,
-              backgroundThreadIds: s.backgroundThreadIds,
-            }) satisfies AppStoreState,
-        ),
-        Stream.changes,
-        Stream.runForEach((meta) => storage.saveMetadata(meta)),
-        Effect.orDie,
+    const flushMetadata: Effect.Effect<void, never> = Effect.gen(function* () {
+      while (true) {
+        const meta = pendingMetadata;
+        if (meta === null) {
+          isSavingMetadata = false;
+          return;
+        }
+        pendingMetadata = null;
+        yield* storage.saveMetadata(meta).pipe(Effect.catch((err) => Effect.logError('Failed to save metadata:', formatError(err))));
+      }
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          isSavingMetadata = false;
+        }),
       ),
     );
 
-    // Agent mode needs tools to run, so it is unavailable until some are discovered.
-    const update = (f: (state: AppRuntimeState) => AppRuntimeState) =>
-      SubscriptionRef.update(state, (s) => {
-        const next = f(s);
+    const update = (f: (state: AppRuntimeState) => AppRuntimeState): Effect.Effect<void, never> =>
+      Effect.gen(function* () {
+        let next = f(currentState);
+        if (Object.is(next, currentState)) {
+          return;
+        }
+
+        // Agent mode needs tools to run, so it is unavailable until some are discovered.
         const mode = ensureAgentCapableMode(next.settings.mode, next.availableTools);
-        return mode === next.settings.mode ? next : { ...next, settings: { ...next.settings, mode } };
+        if (mode !== next.settings.mode) {
+          next = { ...next, settings: { ...next.settings, mode } };
+        }
+
+        const metaChanged = !isMetadataEqual(currentState, next);
+        currentState = next;
+
+        if (metaChanged) {
+          pendingMetadata = toAppStoreState(next);
+        }
+
+        for (const listener of listeners) {
+          listener();
+        }
+
+        if (metaChanged && !isSavingMetadata) {
+          isSavingMetadata = true;
+          yield* Effect.forkDetach(flushMetadata);
+        }
       });
 
-    // The ref returns the same object until it changes, which is what lets
-    // useSyncExternalStore compare snapshots by identity.
-    const getSnapshot = () => SubscriptionRef.get(state).pipe(Effect.runSync);
+    const getSnapshot = () => currentState;
 
     return StoreService.of({
-      state,
       getSnapshot,
       update,
       subscribe,
       getThread: (id) =>
         Effect.gen(function* () {
-          const s = yield* SubscriptionRef.get(state);
-          if (s.activeThreadId === id && s.activeThread?.id === id) {
-            return s.activeThread;
+          if (currentState.activeThreadId === id && currentState.activeThread?.id === id) {
+            return currentState.activeThread;
           }
           const thread = yield* storage.getThread(id);
-          if (thread && s.activeThreadId === id) {
+          if (thread && currentState.activeThreadId === id) {
             yield* update((s) => (s.activeThreadId === id ? { ...s, activeThread: thread } : s));
           }
           return thread;
         }),
+      getThreads: (ids) =>
+        Effect.gen(function* () {
+          if (ids.length === 0) {
+            return {};
+          }
+
+          const result: Record<string, Thread> = {};
+          const missingIds: string[] = [];
+          const active = currentState.activeThread;
+
+          for (const id of ids) {
+            if (active?.id === id) {
+              result[id] = active;
+            } else {
+              missingIds.push(id);
+            }
+          }
+
+          if (missingIds.length > 0) {
+            const loadedThreads = yield* storage.getThreads(missingIds);
+            for (const id in loadedThreads) {
+              if (Object.hasOwn(loadedThreads, id)) {
+                result[id] = loadedThreads[id];
+              }
+            }
+          }
+
+          return result;
+        }),
+      getThreadHeader: (id) =>
+        Effect.gen(function* () {
+          if (currentState.activeThreadId === id && currentState.activeThread?.id === id) {
+            return currentState.activeThread;
+          }
+          return yield* storage.getThreadHeader(id);
+        }),
       setActiveThread: (activeThreadOrId) =>
         update((s) => {
           if (!activeThreadOrId) {
-            return { ...s, activeThreadId: null, activeThread: null };
+            return s.activeThreadId === null && s.activeThread === null ? s : { ...s, activeThreadId: null, activeThread: null };
           }
 
           const id = typeof activeThreadOrId === 'string' ? activeThreadOrId : activeThreadOrId.id;
@@ -204,7 +294,7 @@ export const StoreServiceLive = Layer.effect(
             ...s,
             activeThreadId: id,
             activeThread: thread,
-            settings: { ...s.settings, model: thread?.general.model || s.settings.model },
+            settings: withSettingsModel(s.settings, thread?.general.model),
           };
         }),
       updateSetting: (updates) => update((s) => ({ ...s, settings: { ...s.settings, ...updates } })),
@@ -216,27 +306,26 @@ export const StoreServiceLive = Layer.effect(
         })),
       toggleArchive: (threadId) =>
         Effect.gen(function* () {
-          const s = yield* SubscriptionRef.get(state);
-          const thread = s.threads[threadId];
+          const thread = currentState.threads[threadId];
           if (!thread) {
             return;
           }
 
           const archived = !thread.archived;
-          yield* update((s) => ({
-            ...s,
-            threads: {
-              ...s.threads,
-              [threadId]: { ...thread, archived },
-            },
-          }));
+          yield* update((s) => {
+            const shouldClearActive = archived && s.activeThreadId === threadId;
+            return {
+              ...s,
+              threads: {
+                ...s.threads,
+                [threadId]: { ...thread, archived },
+              },
+              activeThreadId: shouldClearActive ? null : s.activeThreadId,
+              activeThread: shouldClearActive ? null : s.activeThread,
+            };
+          });
 
-          // Update the thread in StorageService
-          yield* storage.saveThread({ ...thread, archived });
-
-          if (archived && s.activeThreadId === threadId) {
-            yield* SubscriptionRef.update(state, (s) => ({ ...s, activeThreadId: null, activeThread: null }));
-          }
+          yield* storage.patchThread(threadId, { archived });
         }),
       setConfirm: (options) =>
         Effect.gen(function* () {
@@ -270,68 +359,60 @@ export const StoreServiceLive = Layer.effect(
         })),
       loadMessages: (threadId) =>
         Effect.gen(function* () {
-          // A load must never shrink the message set on screen, because the
-          // live state can hold streaming content that has not reached disk.
-          const adoptLoadedThread = (thread: Thread) =>
-            update((s) => {
-              if (s.activeThreadId !== threadId) {
-                return s;
-              }
-
-              const liveMessages = s.activeThread?.id === threadId ? s.activeThread.messages : {};
-
-              if (Object.keys(liveMessages).length >= Object.keys(thread.messages).length) {
-                return s;
-              }
-
-              return {
-                ...s,
-                activeThread: withValidMode({ ...thread, messages: { ...thread.messages, ...liveMessages } }),
-                settings: {
-                  ...s.settings,
-                  model: thread.general.model || s.settings.model,
-                },
-              };
-            });
-
-          const s = yield* SubscriptionRef.get(state);
-          // If the thread is already active and being updated (e.g. streaming), do not reload from storage
-          // to avoid overwriting the volatile live state with stale/partial data from disk.
-          const isCurrentActive = s.activeThreadId === threadId && s.activeThread?.id === threadId && Object.keys(s.activeThread.messages).length > 0;
+          // If the thread is already active and populated (e.g. streaming), do not
+          // reload from storage and overwrite volatile live state.
+          const isCurrentActive =
+            currentState.activeThreadId === threadId && currentState.activeThread?.id === threadId && hasKeys(currentState.activeThread.messages);
 
           if (isCurrentActive) {
             return;
           }
 
-          // PHASE 1: Fast load of active path + siblings for immediate interaction
-          const partialThread = yield* storage.getThread(threadId, { limit: 20, loadSiblings: true }).pipe(Effect.catch(() => Effect.succeed(null)));
-
-          if (partialThread) {
-            yield* adoptLoadedThread(partialThread);
+          const loadedThread = yield* storage.getThread(threadId).pipe(Effect.catch(() => Effect.succeed(null)));
+          if (!loadedThread) {
+            return;
           }
 
-          // PHASE 2: Background load of everything else to ensure full history availability
-          yield* Effect.gen(function* () {
-            const fullThread = yield* storage.getThread(threadId).pipe(Effect.catch(() => Effect.succeed(null)));
-            if (fullThread) {
-              yield* adoptLoadedThread(fullThread);
+          yield* update((s) => {
+            if (s.activeThreadId !== threadId) {
+              return s;
             }
-          }).pipe(Effect.forkDetach);
+
+            const liveMessages = s.activeThread?.id === threadId ? s.activeThread.messages : {};
+            const hasLiveMessages = hasKeys(liveMessages);
+            const mergedMessages = hasLiveMessages ? { ...loadedThread.messages, ...liveMessages } : loadedThread.messages;
+
+            return {
+              ...s,
+              activeThread: withValidMode({ ...loadedThread, messages: mergedMessages }),
+              settings: withSettingsModel(s.settings, loadedThread.general.model),
+            };
+          });
         }).pipe(Effect.orDie),
       loadMoreThreads: () =>
         Effect.gen(function* () {
-          const s = yield* SubscriptionRef.get(state);
-          const threadList = Object.values(s.threads);
-          if (threadList.length === 0) {
+          if (!hasMoreThreads || isLoadingMore || oldestCursor === null) {
             return;
           }
 
-          const lastKey = threadList.reduce((oldest, t) => Math.min(oldest, t.updatedAt), Infinity);
-
-          const more = yield* storage.getThreadsMetadata({ lastKey, limit: 30 }).pipe(Effect.catch(() => Effect.succeed([])));
+          isLoadingMore = true;
+          const more = yield* storage.getThreadsMetadata({ lastKey: oldestCursor, limit: THREAD_PAGE_SIZE }).pipe(
+            Effect.catch(() => Effect.succeed([])),
+            Effect.ensuring(
+              Effect.sync(() => {
+                isLoadingMore = false;
+              }),
+            ),
+          );
 
           if (more.length === 0) {
+            hasMoreThreads = false;
             return;
+          }
+
+          oldestCursor = more[more.length - 1].updatedAt;
+          if (more.length < THREAD_PAGE_SIZE) {
+            hasMoreThreads = false;
           }
 
           yield* update((s) => {
@@ -346,30 +427,31 @@ export const StoreServiceLive = Layer.effect(
             }
 
             const res: Record<string, ThreadMetadata> = {};
-            const pinnedIds = s.pinnedThreadIds;
-            for (const id of pinnedIds) {
+            let count = 0;
+
+            for (const id of s.pinnedThreadIds) {
               const t = next[id];
-              if (t) {
+              if (t && !res[id]) {
                 res[id] = t;
+                count++;
               }
             }
 
             const activeId = s.activeThreadId;
-            if (activeId && next[activeId]) {
+            if (activeId && next[activeId] && !res[activeId]) {
               res[activeId] = next[activeId];
+              count++;
             }
 
             list.sort((a, b) => b.updatedAt - a.updatedAt);
 
             for (const t of list) {
-              const isFull = Object.keys(res).length >= MAX_MEM_THREADS;
-
-              if (isFull) {
+              if (count >= MAX_MEM_THREADS) {
                 break;
               }
-
               if (!res[t.id]) {
                 res[t.id] = t;
+                count++;
               }
             }
 
@@ -379,28 +461,19 @@ export const StoreServiceLive = Layer.effect(
       searchThreads: (query) =>
         Effect.gen(function* () {
           if (!query.trim()) {
-            yield* storage.getThreadsMetadata({ limit: 30 }).pipe(
-              Effect.flatMap((headers) =>
-                update((s) => {
-                  const newThreads = { ...s.threads };
-                  headers.forEach((h) => {
-                    newThreads[h.id] = withValidMode(h);
-                  });
-                  return { ...s, threads: newThreads };
-                }),
-              ),
-              Effect.catch(() => Effect.void),
-            );
             return;
           }
 
           const results = yield* storage.searchThreads(query, { limit: 50 }).pipe(Effect.catch(() => Effect.succeed([])));
+          if (results.length === 0) {
+            return;
+          }
 
           yield* update((s) => {
             const nextThreads = { ...s.threads };
-            results.forEach((r) => {
+            for (const r of results) {
               nextThreads[r.id] = withValidMode(r);
-            });
+            }
             return { ...s, threads: nextThreads };
           });
         }),

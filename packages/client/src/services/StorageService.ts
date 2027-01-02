@@ -1,7 +1,14 @@
 import { Context, Effect, Layer } from 'effect';
 import { openDB } from 'idb';
 
-import { AppStoreState, Thread, ThreadMessage, ThreadMetadata } from '@yuji/client/app/Schema';
+import type { IDBPDatabase } from 'idb';
+import type { AppStoreState, Thread, ThreadHeader, ThreadMessage, ThreadMetadata } from '@yuji/client/app/Schema';
+
+export interface MessageChanges {
+  readonly headerPatch?: Partial<ThreadHeader>;
+  readonly upsert?: ReadonlyArray<ThreadMessage>;
+  readonly deleteIds?: ReadonlyArray<string>;
+}
 
 export interface StorageService {
   readonly getMetadata: () => Effect.Effect<AppStoreState | null, Error>;
@@ -9,22 +16,17 @@ export interface StorageService {
 
   readonly getThreadsMetadata: (options?: { lastKey?: IDBValidKey; limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
   readonly searchThreads: (query: string, options?: { limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
-  readonly getThread: (
-    id: string,
-    options?: {
-      readonly limit?: number;
-      readonly loadSiblings?: boolean;
-    },
-  ) => Effect.Effect<Thread | null, Error>;
-  readonly getThreadMetadata: (id: string) => Effect.Effect<ThreadMetadata | null, Error>;
-  readonly saveThread: (thread: Thread | ThreadMetadata) => Effect.Effect<void, Error>;
-  readonly patchThread: (id: string, patch: Partial<ThreadMetadata>) => Effect.Effect<void, Error>;
-  readonly deleteThreads: (ids: Iterable<string>) => Effect.Effect<void, Error>;
+  readonly getThread: (id: string) => Effect.Effect<Thread | null, Error>;
+  readonly getThreads: (ids: ReadonlyArray<string>) => Effect.Effect<Record<string, Thread>, Error>;
+  readonly getThreadHeader: (id: string) => Effect.Effect<ThreadHeader | null, Error>;
+  readonly saveThread: (thread: ThreadHeader | Thread) => Effect.Effect<void, Error>;
+  readonly saveThreadWithMessages: (thread: Thread) => Effect.Effect<void, Error>;
+  readonly saveThreadsWithMessages: (threads: ReadonlyArray<Thread>) => Effect.Effect<void, Error>;
+  readonly patchThread: (id: string, patch: Partial<ThreadHeader>) => Effect.Effect<void, Error>;
+  readonly deleteThreads: (ids: ReadonlyArray<string>) => Effect.Effect<void, Error>;
 
-  readonly getDescendantIds: (threadId: string, id: string) => Effect.Effect<ReadonlyArray<string>, Error>;
-  readonly getMessages: (threadId: string, options?: { limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMessage>, Error>;
-  readonly saveMessages: (threadId: string, messages: Iterable<ThreadMessage>) => Effect.Effect<void, Error>;
-  readonly deleteMessages: (threadId: string, ids: Iterable<string>) => Effect.Effect<void, Error>;
+  readonly saveMessages: (threadId: string, messages: ReadonlyArray<ThreadMessage>) => Effect.Effect<void, Error>;
+  readonly applyMessageChanges: (threadId: string, changes: MessageChanges) => Effect.Effect<void, Error>;
   readonly deleteDatabase: () => Effect.Effect<void, Error>;
 }
 
@@ -39,320 +41,306 @@ const STORES = {
   MESSAGES: 'messages',
 } as const;
 
-const connectDB = Effect.promise(() =>
-  openDB(DB_NAME, DB_VERSION, {
-    upgrade(db) {
-      db.createObjectStore(STORES.METADATA, { keyPath: 'id' });
+const toError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)));
 
-      const threadStore = db.createObjectStore(STORES.THREADS, { keyPath: 'id' });
-      threadStore.createIndex('title', 'title');
-      threadStore.createIndex('updatedAt', 'updatedAt');
+const tryStorage = <A>(operation: () => Promise<A>): Effect.Effect<A, Error> =>
+  Effect.tryPromise({
+    try: operation,
+    catch: toError,
+  });
 
-      const messageStore = db.createObjectStore(STORES.MESSAGES, { keyPath: ['threadId', 'id'] });
-      messageStore.createIndex('threadId_parentId', ['threadId', 'parentId']);
-      messageStore.createIndex('threadId_timestamp', ['threadId', 'timestamp']);
-    },
-  }),
-).pipe(Effect.cached);
+const threadMessagesRange = (threadId: string): IDBKeyRange => IDBKeyRange.bound([threadId, ''], [threadId, '\uffff']);
+
+const stripMessages = (thread: ThreadHeader | Thread): ThreadHeader => {
+  if (!('messages' in thread)) {
+    return thread;
+  }
+  const { messages: _, ...header } = thread;
+  return header;
+};
+
+const buildThread = (header: ThreadHeader, messages: ReadonlyArray<ThreadMessage>): Thread => {
+  const messagesRecord: Record<string, ThreadMessage> = {};
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    messagesRecord[m.id] = m;
+  }
+  return { ...header, messages: messagesRecord };
+};
 
 export const StorageServiceLive = Layer.effect(
   StorageService,
-  Effect.gen(function* () {
-    const getDB = yield* connectDB;
+  Effect.sync(() => {
+    let cachedDB: IDBPDatabase | null = null;
+    let openingDB: Promise<IDBPDatabase> | null = null;
 
-    // Walks an index backwards, so callers see the newest entries first.
-    const paginate = <T>(
-      storeName: string,
-      options: {
-        lastKey?: IDBValidKey;
-        limit?: number;
-        indexName?: string;
-        indexValue?: IDBValidKey;
-      },
-    ) =>
-      Effect.gen(function* () {
-        const db = yield* getDB;
-        const { lastKey, limit = 20, indexName, indexValue } = options;
-        const tx = db.transaction(storeName, 'readonly');
-        const source = indexName ? tx.store.index(indexName) : tx.store;
+    const getDB: Effect.Effect<IDBPDatabase, Error> = Effect.suspend(() => {
+      if (cachedDB) {
+        return Effect.succeed(cachedDB);
+      }
 
-        // When indexValue is given the range is bounded to it, so every cursor
-        // already belongs to the requested thread.
-        let range: IDBKeyRange | null = null;
-        if (indexValue !== undefined) {
-          range = IDBKeyRange.bound([indexValue, 0], [indexValue, Number.MAX_SAFE_INTEGER]);
-        } else if (lastKey !== undefined) {
-          range = IDBKeyRange.upperBound(lastKey, true);
-        }
+      if (!openingDB) {
+        openingDB = openDB(DB_NAME, DB_VERSION, {
+          upgrade(db) {
+            db.createObjectStore(STORES.METADATA, { keyPath: 'id' });
 
-        const results: T[] = [];
-        let cursor = yield* Effect.promise(() => source.openCursor(range, 'prev'));
+            const threadStore = db.createObjectStore(STORES.THREADS, { keyPath: 'id' });
+            threadStore.createIndex('title', 'title');
+            threadStore.createIndex('updatedAt', 'updatedAt');
 
-        while (cursor && results.length < limit) {
-          results.push(cursor.value);
-          cursor = yield* Effect.promise(() => cursor!.continue());
-        }
-        return results;
-      });
+            const messageStore = db.createObjectStore(STORES.MESSAGES, { keyPath: ['threadId', 'id'] });
+            messageStore.createIndex('threadId_parentId', ['threadId', 'parentId']);
+            messageStore.createIndex('threadId_timestamp', ['threadId', 'timestamp']);
+          },
+        }).then(
+          (db) => {
+            cachedDB = db;
+            return db;
+          },
+          (error) => {
+            openingDB = null;
+            throw error;
+          },
+        );
+      }
 
-    const storage: StorageService = StorageService.of({
+      return tryStorage(() => openingDB!);
+    });
+
+    const saveThreadsBatch = (threads: ReadonlyArray<Thread>) =>
+      threads.length === 0
+        ? Effect.void
+        : Effect.gen(function* () {
+            const db = yield* getDB;
+            yield* tryStorage(async () => {
+              const tx = db.transaction([STORES.THREADS, STORES.MESSAGES], 'readwrite');
+              const threadStore = tx.objectStore(STORES.THREADS);
+              const messageStore = tx.objectStore(STORES.MESSAGES);
+
+              for (const thread of threads) {
+                threadStore.put(stripMessages(thread));
+                const messages = thread.messages;
+                for (const id in messages) {
+                  if (Object.hasOwn(messages, id)) {
+                    messageStore.put({ ...messages[id], threadId: thread.id });
+                  }
+                }
+              }
+
+              await tx.done;
+            });
+          });
+
+    return StorageService.of({
       getMetadata: () =>
         Effect.gen(function* () {
           const db = yield* getDB;
-          const metadata = yield* Effect.promise(() => db.get(STORES.METADATA, 'current'));
-          if (!metadata) {
-            return null;
-          }
-
-          return metadata as AppStoreState;
+          const metadata = yield* tryStorage(() => db.get(STORES.METADATA, 'current'));
+          return (metadata as AppStoreState | undefined) ?? null;
         }),
 
       saveMetadata: (metadata) =>
         Effect.gen(function* () {
           const db = yield* getDB;
-          yield* Effect.promise(() => db.put(STORES.METADATA, { ...metadata, id: 'current' }));
+          yield* tryStorage(() => db.put(STORES.METADATA, { ...metadata, id: 'current' }));
         }),
 
       getThreadsMetadata: (options) =>
-        paginate<ThreadMetadata>(STORES.THREADS, {
-          limit: options?.limit ?? 50,
-          lastKey: options?.lastKey,
-          indexName: 'updatedAt',
-        }),
-
-      searchThreads: (query, options) =>
         Effect.gen(function* () {
           const db = yield* getDB;
           const limit = options?.limit ?? 50;
-          const normalizedQuery = query.trim().toLowerCase();
+          const lastKey = options?.lastKey;
 
-          if (!normalizedQuery) {
-            return [];
-          }
+          return yield* tryStorage(async () => {
+            const tx = db.transaction(STORES.THREADS, 'readonly');
+            const index = tx.store.index('updatedAt');
+            const range = lastKey !== undefined ? IDBKeyRange.upperBound(lastKey, true) : null;
+            const results: ThreadMetadata[] = [];
 
-          const tx = db.transaction(STORES.THREADS, 'readonly');
-          const index = tx.store.index('updatedAt');
-          let cursor = yield* Effect.promise(() => index.openCursor(null, 'prev'));
-
-          const results: ThreadMetadata[] = [];
-          while (cursor) {
-            const thread = cursor.value as ThreadMetadata;
-            const matchesQuery = thread.title.toLowerCase().includes(normalizedQuery);
-
-            if (matchesQuery) {
-              results.push(thread);
+            let cursor = await index.openCursor(range, 'prev');
+            while (cursor && results.length < limit) {
+              results.push(cursor.value as ThreadMetadata);
+              cursor = await cursor.continue();
             }
 
-            if (results.length >= limit) {
-              break;
-            }
-
-            cursor = yield* Effect.promise(() => cursor!.continue());
-          }
-
-          return results;
+            return results;
+          });
         }),
 
-      getThread: (id, options) =>
+      searchThreads: (query, options) => {
+        const normalizedQuery = query.trim().toLowerCase();
+        if (!normalizedQuery) {
+          return Effect.succeed([]);
+        }
+
+        const limit = options?.limit ?? 50;
+        return Effect.gen(function* () {
+          const db = yield* getDB;
+          return yield* tryStorage(async () => {
+            const tx = db.transaction(STORES.THREADS, 'readonly');
+            const index = tx.store.index('updatedAt');
+            const results: ThreadMetadata[] = [];
+
+            let cursor = await index.openCursor(null, 'prev');
+            while (cursor) {
+              const thread = cursor.value as ThreadMetadata;
+              if (thread.title.toLowerCase().includes(normalizedQuery)) {
+                results.push(thread);
+                if (results.length >= limit) {
+                  break;
+                }
+              }
+              cursor = await cursor.continue();
+            }
+
+            return results;
+          });
+        });
+      },
+
+      getThread: (id) =>
         Effect.gen(function* () {
           const db = yield* getDB;
-          const thread = yield* Effect.promise(() => db.get(STORES.THREADS, id));
-          if (!thread) {
-            return null;
-          }
-
-          const messages = yield* storage.getMessages(id, options);
-          const messagesRecord: Record<string, ThreadMessage> = {};
-
-          for (let i = 0; i < messages.length; i++) {
-            const m = messages[i];
-            messagesRecord[m.id] = m;
-          }
-
-          const activeId = thread.activeMessageId;
-
-          // Without a limit every message is already loaded, so nothing is missing
-          if (!options?.limit || !activeId) {
-            return { ...thread, messages: messagesRecord } as Thread;
-          }
-
-          const pathIds: string[] = [];
-          let currentId: string | undefined = activeId;
-
-          while (currentId) {
-            pathIds.push(currentId);
-            const existing = messagesRecord[currentId];
-
-            if (existing) {
-              currentId = existing.parentId;
-              continue;
+          return yield* tryStorage(async () => {
+            const tx = db.transaction([STORES.THREADS, STORES.MESSAGES], 'readonly');
+            const [thread, messages] = await Promise.all([
+              tx.objectStore(STORES.THREADS).get(id),
+              tx.objectStore(STORES.MESSAGES).getAll(threadMessagesRange(id)),
+            ]);
+            if (!thread) {
+              return null;
             }
-
-            const msg = (yield* Effect.promise(() => db.get(STORES.MESSAGES, [id, currentId as string]))) as ThreadMessage | undefined;
-
-            if (!msg) {
-              break;
-            }
-
-            messagesRecord[msg.id] = msg;
-            currentId = msg.parentId;
-          }
-
-          if (options.loadSiblings) {
-            // Load siblings of every message in the active path
-            // This ensures version navigation works even in large threads with lazy loading
-            for (const mid of pathIds) {
-              const msg = messagesRecord[mid];
-              if (!msg?.parentId) {
-                continue;
-              }
-
-              const siblingsKeys = (yield* Effect.promise(() =>
-                db.getAllKeysFromIndex(STORES.MESSAGES, 'threadId_parentId', [id, msg.parentId!]),
-              )) as [string, string][];
-
-              for (const skey of siblingsKeys) {
-                const sid = skey[1];
-                if (messagesRecord[sid]) {
-                  continue;
-                }
-
-                const smsg = (yield* Effect.promise(() => db.get(STORES.MESSAGES, skey))) as ThreadMessage | undefined;
-                if (smsg) {
-                  messagesRecord[sid] = smsg;
-                }
-              }
-            }
-          }
-
-          return { ...thread, messages: messagesRecord } as Thread;
+            return buildThread(thread as ThreadHeader, messages as ThreadMessage[]);
+          });
         }),
 
-      getThreadMetadata: (id) =>
+      getThreads: (ids) =>
+        ids.length === 0
+          ? Effect.succeed({})
+          : Effect.gen(function* () {
+              const db = yield* getDB;
+              return yield* tryStorage(async () => {
+                const tx = db.transaction([STORES.THREADS, STORES.MESSAGES], 'readonly');
+                const threadStore = tx.objectStore(STORES.THREADS);
+                const messageStore = tx.objectStore(STORES.MESSAGES);
+                const entries = await Promise.all(
+                  ids.map(async (id) => {
+                    const [thread, messages] = await Promise.all([threadStore.get(id), messageStore.getAll(threadMessagesRange(id))]);
+                    return thread ? ([id, buildThread(thread as ThreadHeader, messages as ThreadMessage[])] as const) : null;
+                  }),
+                );
+
+                const result: Record<string, Thread> = {};
+                for (const entry of entries) {
+                  if (entry) {
+                    result[entry[0]] = entry[1];
+                  }
+                }
+                return result;
+              });
+            }),
+
+      getThreadHeader: (id) =>
         Effect.gen(function* () {
           const db = yield* getDB;
-          const meta = yield* Effect.promise(() => db.get(STORES.THREADS, id));
-          return (meta as ThreadMetadata) || null;
+          const header = yield* tryStorage(() => db.get(STORES.THREADS, id));
+          return (header as ThreadHeader | undefined) ?? null;
         }),
 
       saveThread: (thread) =>
         Effect.gen(function* () {
           const db = yield* getDB;
-          const existing = yield* Effect.promise(() => db.get(STORES.THREADS, thread.id));
-
-          // Strip messages before saving to THREADS store to prevent bloat
-          const { messages: _, ...metadata } = thread as Thread;
-
-          if (existing) {
-            yield* Effect.promise(() => db.put(STORES.THREADS, { ...existing, ...metadata }));
-            return;
-          }
-
-          yield* Effect.promise(() => db.put(STORES.THREADS, metadata));
+          yield* tryStorage(() => db.put(STORES.THREADS, stripMessages(thread)));
         }),
+
+      saveThreadWithMessages: (thread) => saveThreadsBatch([thread]),
+
+      saveThreadsWithMessages: saveThreadsBatch,
 
       patchThread: (id, patch) =>
         Effect.gen(function* () {
           const db = yield* getDB;
-          const tx = db.transaction(STORES.THREADS, 'readwrite');
-          const existing = yield* Effect.promise(() => tx.store.get(id));
-          if (existing) {
-            yield* Effect.promise(() => tx.store.put({ ...existing, ...patch }));
-          }
-          yield* Effect.promise(() => tx.done);
-        }),
-
-      deleteThreads: (ids) =>
-        Effect.gen(function* () {
-          const db = yield* getDB;
-          const tx = db.transaction([STORES.THREADS, STORES.MESSAGES], 'readwrite');
-          const threadStore = tx.objectStore(STORES.THREADS);
-          const messageStore = tx.objectStore(STORES.MESSAGES);
-
-          for (const id of ids) {
-            threadStore.delete(id);
-            messageStore.delete(IDBKeyRange.bound([id, ''], [id, '\uffff']));
-          }
-          yield* Effect.promise(() => tx.done);
-        }),
-
-      getMessages: (threadId, options) =>
-        Effect.gen(function* () {
-          if (!options || !options.limit) {
-            const db = yield* getDB;
-            const messages = yield* Effect.promise(() => db.getAll(STORES.MESSAGES, IDBKeyRange.bound([threadId, ''], [threadId, '\uffff'])));
-            return messages as ThreadMessage[];
-          }
-          return yield* paginate<ThreadMessage>(STORES.MESSAGES, {
-            ...options,
-            indexName: 'threadId_timestamp',
-            indexValue: threadId,
+          yield* tryStorage(async () => {
+            const tx = db.transaction(STORES.THREADS, 'readwrite');
+            const existing = await tx.store.get(id);
+            if (existing) {
+              tx.store.put({ ...existing, ...patch });
+            }
+            await tx.done;
           });
         }),
 
+      deleteThreads: (ids) =>
+        ids.length === 0
+          ? Effect.void
+          : Effect.gen(function* () {
+              const db = yield* getDB;
+              yield* tryStorage(async () => {
+                const tx = db.transaction([STORES.THREADS, STORES.MESSAGES], 'readwrite');
+                const threadStore = tx.objectStore(STORES.THREADS);
+                const messageStore = tx.objectStore(STORES.MESSAGES);
+
+                for (const id of ids) {
+                  threadStore.delete(id);
+                  messageStore.delete(threadMessagesRange(id));
+                }
+                await tx.done;
+              });
+            }),
+
       saveMessages: (threadId, messages) =>
-        Effect.gen(function* () {
+        messages.length === 0
+          ? Effect.void
+          : Effect.gen(function* () {
+              const db = yield* getDB;
+              yield* tryStorage(async () => {
+                const tx = db.transaction(STORES.MESSAGES, 'readwrite');
+                const store = tx.store;
+                for (const m of messages) {
+                  store.put({ ...m, threadId });
+                }
+                await tx.done;
+              });
+            }),
+
+      applyMessageChanges: (threadId, changes) => {
+        const hasUpsert = !!changes.upsert && changes.upsert.length > 0;
+        const hasDeletes = !!changes.deleteIds && changes.deleteIds.length > 0;
+        const hasPatch = !!changes.headerPatch;
+        if (!hasPatch && !hasUpsert && !hasDeletes) {
+          return Effect.void;
+        }
+
+        return Effect.gen(function* () {
           const db = yield* getDB;
-          const tx = db.transaction(STORES.MESSAGES, 'readwrite');
-          const store = tx.store;
-          for (const m of messages) {
-            store.put({ ...m, threadId });
-          }
-          yield* Effect.promise(() => tx.done);
-        }),
+          yield* tryStorage(async () => {
+            const stores = hasPatch ? [STORES.THREADS, STORES.MESSAGES] : [STORES.MESSAGES];
+            const tx = db.transaction(stores, 'readwrite');
 
-      deleteMessages: (threadId, ids) =>
-        Effect.gen(function* () {
-          const db = yield* getDB;
-          const tx = db.transaction(STORES.MESSAGES, 'readwrite');
-          for (const id of ids) {
-            tx.store.delete([threadId, id]);
-          }
-          yield* Effect.promise(() => tx.done);
-        }),
-
-      getDescendantIds: (threadId, id) =>
-        Effect.gen(function* () {
-          const db = yield* getDB;
-          const results: string[] = [];
-          const stack = [id];
-
-          const messages = (yield* Effect.promise(() =>
-            db.getAll(STORES.MESSAGES, IDBKeyRange.bound([threadId, ''], [threadId, '\uffff'])),
-          )) as ThreadMessage[];
-
-          const parentToChildren = new Map<string, string[]>();
-          for (const m of messages) {
-            if (!m.parentId) {
-              continue;
+            const messageStore = tx.objectStore(STORES.MESSAGES);
+            if (hasUpsert) {
+              for (const m of changes.upsert!) {
+                messageStore.put({ ...m, threadId });
+              }
+            }
+            if (hasDeletes) {
+              for (const id of changes.deleteIds!) {
+                messageStore.delete([threadId, id]);
+              }
             }
 
-            const parentId = m.parentId;
-            const existingList = parentToChildren.get(parentId);
-
-            if (existingList) {
-              existingList.push(m.id);
-              continue;
+            if (hasPatch) {
+              const threadStore = tx.objectStore(STORES.THREADS);
+              const existing = await threadStore.get(threadId);
+              if (existing) {
+                threadStore.put({ ...existing, ...changes.headerPatch });
+              }
             }
 
-            parentToChildren.set(parentId, [m.id]);
-          }
-
-          while (stack.length > 0) {
-            const currentId = stack.pop() as string;
-            results.push(currentId);
-
-            const children = parentToChildren.get(currentId);
-            if (!children) {
-              continue;
-            }
-
-            for (const childId of children) {
-              stack.push(childId);
-            }
-          }
-          return results;
-        }),
+            await tx.done;
+          });
+        });
+      },
 
       deleteDatabase: () =>
         Effect.callback<void>((resume) => {
@@ -369,7 +357,5 @@ export const StorageServiceLive = Layer.effect(
           request.onblocked = settle;
         }).pipe(Effect.tap(() => Effect.sync(() => window.location.reload()))),
     });
-
-    return storage;
   }),
 );

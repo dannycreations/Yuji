@@ -5,6 +5,11 @@ export type Mode = (typeof MODE_IDS)[number];
 
 const ModeSchema = Schema.Literals(MODE_IDS);
 
+export const NOTIFICATION_TYPES = ['error', 'warning', 'info', 'success'] as const;
+export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
+const NotificationTypeSchema = Schema.Literals(NOTIFICATION_TYPES);
+
 export const ToolDefinition = Schema.Struct({
   type: Schema.Literal('function'),
   function: Schema.Struct({
@@ -123,8 +128,10 @@ export const ThreadMessage = Schema.Struct({
 });
 export type ThreadMessage = Schema.Schema.Type<typeof ThreadMessage>;
 
-export const Thread = ThreadMetadata.pipe(
-  Schema.fieldsAssign(ThreadSetting.fields),
+export const ThreadHeader = ThreadMetadata.pipe(Schema.fieldsAssign(ThreadSetting.fields));
+export type ThreadHeader = Schema.Schema.Type<typeof ThreadHeader>;
+
+export const Thread = ThreadHeader.pipe(
   Schema.fieldsAssign({
     messages: Schema.Record(Schema.String, ThreadMessage),
   }),
@@ -144,7 +151,7 @@ export type ConfirmOptions = Omit<ConfirmState, 'isOpen' | 'id'> & { readonly on
 
 export const Notification = Schema.Struct({
   id: Schema.String,
-  type: Schema.Literals(['error', 'warning', 'info', 'success']),
+  type: NotificationTypeSchema,
   message: Schema.String,
   timestamp: Schema.Number,
 });

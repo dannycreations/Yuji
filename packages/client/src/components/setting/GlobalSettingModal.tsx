@@ -31,8 +31,7 @@ const GLOBAL_SETTING_TABS: ReadonlyArray<SettingTabItem<GlobalSettingTab>> = [
   { icon: Archive, id: 'archive', label: 'Archive' },
 ];
 
-export const GlobalSettingModal: FC = () => {
-  const isSettingOpen = useStore((s) => s.isSettingOpen);
+const GlobalSettingContent: FC = () => {
   const settings = useStore((s) => s.settings);
   const threads = useStore((s) => s.threads);
   const availableModels = useStore((s) => s.availableModels);
@@ -76,8 +75,15 @@ export const GlobalSettingModal: FC = () => {
   };
 
   return (
-    <SettingModal isOpen={isSettingOpen} tabs={GLOBAL_SETTING_TABS} activeTab={activeTab} onTabChange={setActiveTab} onClose={toggleSetting}>
+    <SettingModal isOpen tabs={GLOBAL_SETTING_TABS} activeTab={activeTab} onTabChange={setActiveTab} onClose={toggleSetting}>
       {renderContent()}
     </SettingModal>
   );
+};
+
+export const GlobalSettingModal: FC = () => {
+  const isSettingOpen = useStore((s) => s.isSettingOpen);
+  if (!isSettingOpen) return null;
+
+  return <GlobalSettingContent />;
 };

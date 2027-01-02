@@ -16,12 +16,14 @@ export const ListFile = defineTool(
   ({ path, recursive }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const exists = yield* fs.exists(path);
-      if (!exists) {
-        return { path, error: `Directory not found: ${path}` };
-      }
-
-      const files = yield* fs.readDirectory(path, { recursive });
-      return { path, files };
-    }).pipe(Effect.catch((error) => Effect.succeed({ path, error: String(error) }))),
+      return yield* fs.readDirectory(path, { recursive }).pipe(
+        Effect.map((files) => ({ path, files })),
+        Effect.catch((error) =>
+          Effect.succeed({
+            path,
+            error: error.reason._tag === 'NotFound' ? `Directory not found: ${path}` : String(error),
+          }),
+        ),
+      );
+    }),
 );

@@ -26,23 +26,23 @@ export const UpdateFile = defineTool(
 
       return yield* forEachFile(files, ({ path, edits }) =>
         Effect.gen(function* () {
-          const exists = yield* fs.exists(path);
-          if (!exists) {
-            return { path, error: `File not found: ${path}` };
-          }
-
           let content = yield* fs.readFileString(path);
-
           for (const { search, replace } of edits) {
-            if (!content.includes(search)) {
+            const index = content.indexOf(search);
+            if (index === -1) {
               return { path, error: `Search text not found in file: ${path}` };
             }
-            content = content.replace(search, replace);
+            content = content.slice(0, index) + replace + content.slice(index + search.length);
           }
 
           yield* fs.writeFileString(path, content);
-          return { path, status: 'success' };
-        }),
+          return { path, status: 'success' as const };
+        }).pipe(
+          Effect.catchIf(
+            (error) => error.reason._tag === 'NotFound',
+            () => Effect.succeed({ path, error: `File not found: ${path}` }),
+          ),
+        ),
       );
     }),
 );

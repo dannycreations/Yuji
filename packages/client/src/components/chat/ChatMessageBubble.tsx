@@ -36,6 +36,11 @@ import type { FC } from 'react';
 import type { Components } from 'react-markdown';
 import type { Attachment, ConfirmOptions, ThreadMessage } from '@yuji/client/app/Schema';
 
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS = [rehypeKatex];
+const EMPTY_ATTACHMENTS: readonly Attachment[] = [];
+const EMPTY_SIBLINGS: readonly string[] = [];
+
 const sharedMarkdownComponents: Components = {
   code({ node, className, children, ...props }) {
     const match = /language-(\w+)/.exec(className || '');
@@ -61,14 +66,99 @@ const sharedMarkdownComponents: Components = {
   p: ({ node, ...props }) => <div className="prose-p" {...props} />,
 };
 
-const Markdown = memo(
-  ({ content }: { content: string }) => (
-    <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={sharedMarkdownComponents}>
-      {content}
-    </ReactMarkdown>
-  ),
-  (prev, next) => prev.content === next.content,
-);
+const Markdown = memo(({ content }: { content: string }) => (
+  <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={sharedMarkdownComponents}>
+    {content}
+  </ReactMarkdown>
+));
+
+interface MessageEditorProps {
+  readonly message: ThreadMessage;
+  readonly threadId: string;
+  readonly onClose: () => void;
+  readonly onEditMessage: (
+    tid: string,
+    mid: string,
+    content: string,
+    options?: { attachments?: readonly Attachment[]; generateNext?: boolean; instruction?: string },
+  ) => void;
+  readonly onRegenerate: (tid: string, mid: string, options?: { instruction?: string }) => void;
+}
+
+const MessageEditor: FC<MessageEditorProps> = ({ message, threadId, onClose, onEditMessage, onRegenerate }) => {
+  const saveAfterEditing = useStore((s) => s.settings.saveAfterEditing);
+  const [editContent, setEditContent] = useState(message.content);
+  const { attachments, onFileSelect, onPaste, removeAttachment } = useAttachment(message.attachments ?? EMPTY_ATTACHMENTS);
+  const [isSearchEnabled, setIsSearchEnabled] = useState(false);
+
+  const handleSaveEdit = () => {
+    const contentChanged = editContent.trim() !== message.content.trim();
+    const currentAttachments = message.attachments ?? EMPTY_ATTACHMENTS;
+    const attachmentsChanged =
+      attachments.length !== currentAttachments.length ||
+      attachments.some((a, i) => a.id !== currentAttachments[i]?.id || a.url !== currentAttachments[i]?.url);
+
+    const nextOptions = isSearchEnabled ? { instruction: SEARCH_INSTRUCTION } : undefined;
+
+    if (!contentChanged && !attachmentsChanged) {
+      if (!saveAfterEditing) {
+        onRegenerate(threadId, message.id, nextOptions);
+      }
+      onClose();
+      return;
+    }
+
+    onEditMessage(threadId, message.id, editContent, {
+      attachments,
+      generateNext: !saveAfterEditing,
+      instruction: nextOptions?.instruction,
+    });
+    onClose();
+  };
+
+  return (
+    <div className="chat-input-edit-container">
+      <AttachmentGrid
+        attachments={attachments}
+        onRemove={removeAttachment}
+        className="chat-input-attachments"
+        itemClassName="chat-input-attachment-item"
+        imgClassName="chat-input-attachment-img"
+      />
+      <TextareaInput
+        value={editContent}
+        onChange={(e) => setEditContent(e.target.value)}
+        onPaste={onPaste}
+        className="chat-input-textarea overflow-hidden"
+        minRows={2}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            handleSaveEdit();
+          } else if (e.key === 'Escape') {
+            onClose();
+          }
+        }}
+        autoFocus
+      />
+      <div className="chat-input-edit-actions flex-between">
+        <div className="flex gap-1">
+          <FilePicker multiple accept="image/*" onFileSelect={onFileSelect} title="Attach Image" />
+          <ButtonInput onClick={() => setIsSearchEnabled(!isSearchEnabled)} title="Search" className={cn('p-1!', isSearchEnabled && 'text-primary!')}>
+            <Globe size={18} />
+          </ButtonInput>
+        </div>
+        <div className="flex gap-2">
+          <ButtonInput variant="secondary" onClick={onClose}>
+            Cancel
+          </ButtonInput>
+          <ButtonInput variant="primary" onClick={handleSaveEdit}>
+            {saveAfterEditing ? 'Save' : 'Regenerate'}
+          </ButtonInput>
+        </div>
+      </div>
+    </div>
+  );
+};
 
 interface ChatMessageBubbleProps {
   readonly message: ThreadMessage;
@@ -81,21 +171,19 @@ interface ChatMessageBubbleProps {
 export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, threadId, siblings, isThinking, readOnly }) => {
   // System messages have no bubble of their own and share the assistant layout.
   const variant = message.role === 'user' ? 'user' : message.role === 'tool' ? 'tool' : 'assistant';
-  const saveAfterEditing = useStore((s) => s.settings.saveAfterEditing);
 
   const [copied, setCopy] = useCopy();
   const [isEditing, setIsEditing] = useState(false);
   const smoothedContent = useSmoothTyping(message.content, !!isThinking);
-  const [editContent, setEditContent] = useState(message.content);
-  const { attachments, setAttachments, onFileSelect, onPaste, removeAttachment } = useAttachment(message.attachments || []);
-  const [isSearchEnabled, setIsSearchEnabled] = useState(false);
 
   const [isRegenerateDropdownOpen, setIsRegenerateDropdownOpen] = useState(false);
   const [customInstruction, setCustomInstruction] = useState('');
   const regenerateTriggerRef = useRef<HTMLButtonElement>(null);
 
   const onBranch = useChatAction((c, tid: string, mid: string) => c.branchChat(tid, mid));
-  const onSwitch = useChatAction((c, _tid: string, mid: string) => c.updateActiveThread((t) => ({ ...t, activeMessageId: findVersionLeaf(t, mid) })));
+  const onSwitch = useChatAction((c, _tid: string, mid: string) =>
+    c.updateActiveThread((t) => ({ ...t, activeMessageId: findVersionLeaf(t, mid) }), true),
+  );
   const onDeleteMessage = useChatAction((c, tid: string, mid: string) => c.deleteMessage(tid, mid));
   const onRegenerate = useChatAction((c, tid: string, mid: string, options?: { instruction?: string }) => c.regenerateMessage(tid, mid, options));
   const onEditMessage = useChatAction(
@@ -109,62 +197,10 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
     setCustomInstruction('');
   };
 
-  // Logic to find siblings for navigation
-  const siblingsList = siblings || [];
+  const siblingsList = siblings ?? EMPTY_SIBLINGS;
   const currentIndex = siblingsList.indexOf(message.id);
 
-  const handleSwitch = useCallback(
-    (newId: string) => {
-      onSwitch(threadId, newId);
-    },
-    [onSwitch, threadId],
-  );
-
   const handleCopy = useCallback(() => setCopy(message.content), [message.content, setCopy]);
-
-  const handleSaveEdit = useCallback(() => {
-    const contentChanged = editContent.trim() !== message.content.trim();
-    const currentAttachments = message.attachments || [];
-
-    const isLengthDifferent = attachments.length !== currentAttachments.length;
-    const isAnyAttachmentChanged = attachments.some((a, i) => a.id !== currentAttachments[i]?.id || a.url !== currentAttachments[i]?.url);
-
-    const attachmentsChanged = isLengthDifferent || isAnyAttachmentChanged;
-    const hasChanges = contentChanged || attachmentsChanged;
-
-    if (!hasChanges) {
-      if (!saveAfterEditing) {
-        const options = isSearchEnabled ? { instruction: SEARCH_INSTRUCTION } : undefined;
-        onRegenerate(threadId, message.id, options);
-      }
-
-      setIsEditing(false);
-      setIsSearchEnabled(false);
-      return;
-    }
-
-    const nextInstruction = isSearchEnabled ? SEARCH_INSTRUCTION : undefined;
-
-    onEditMessage(threadId, message.id, editContent, {
-      attachments: [...attachments],
-      generateNext: !saveAfterEditing,
-      instruction: nextInstruction,
-    });
-
-    setIsEditing(false);
-    setIsSearchEnabled(false);
-  }, [
-    editContent,
-    attachments,
-    isSearchEnabled,
-    message.content,
-    message.attachments,
-    threadId,
-    message.id,
-    onEditMessage,
-    onRegenerate,
-    saveAfterEditing,
-  ]);
 
   const onConfirm = useStoreAction((s, config: ConfirmOptions) => s.setConfirm(config));
 
@@ -181,57 +217,16 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
       <div className={cn('message-row', variant)}>
         <div className={cn('message-container', variant, readOnly && 'no-actions')}>
           <div className={cn('message-content-wrapper', variant)}>
-            {!isEditing && <AttachmentGrid attachments={message.attachments || []} className="message-attachment-grid mb-2" />}
+            {!isEditing && <AttachmentGrid attachments={message.attachments ?? EMPTY_ATTACHMENTS} className="message-attachment-grid mb-2" />}
 
             {isEditing ? (
-              <div className="chat-input-edit-container">
-                <AttachmentGrid
-                  attachments={attachments}
-                  onRemove={removeAttachment}
-                  className="chat-input-attachments"
-                  itemClassName="chat-input-attachment-item"
-                  imgClassName="chat-input-attachment-img"
-                />
-                <TextareaInput
-                  value={editContent}
-                  onChange={(e) => setEditContent(e.target.value)}
-                  onPaste={onPaste}
-                  className="chat-input-textarea overflow-hidden"
-                  minRows={2}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-                      handleSaveEdit();
-                      return;
-                    }
-
-                    if (e.key === 'Escape') {
-                      setIsEditing(false);
-                      return;
-                    }
-                  }}
-                  autoFocus
-                />
-                <div className="chat-input-edit-actions flex-between">
-                  <div className="flex gap-1">
-                    <FilePicker multiple accept="image/*" onFileSelect={onFileSelect} title="Attach Image" />
-                    <ButtonInput
-                      onClick={() => setIsSearchEnabled(!isSearchEnabled)}
-                      title="Search"
-                      className={cn('p-1!', isSearchEnabled && 'text-primary!')}
-                    >
-                      <Globe size={18} />
-                    </ButtonInput>
-                  </div>
-                  <div className="flex gap-2">
-                    <ButtonInput variant="secondary" onClick={() => setIsEditing(false)}>
-                      Cancel
-                    </ButtonInput>
-                    <ButtonInput variant="primary" onClick={handleSaveEdit}>
-                      {saveAfterEditing ? 'Save' : 'Regenerate'}
-                    </ButtonInput>
-                  </div>
-                </div>
-              </div>
+              <MessageEditor
+                message={message}
+                threadId={threadId}
+                onClose={() => setIsEditing(false)}
+                onEditMessage={onEditMessage}
+                onRegenerate={onRegenerate}
+              />
             ) : (
               <div className={`message-bubble-${variant}`}>
                 {isThinking && !message.content ? (
@@ -252,7 +247,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
               <div className="message-actions">
                 {siblingsList.length > 1 && (
                   <div className="message-branch-navigation">
-                    <ButtonInput disabled={currentIndex === 0} onClick={() => handleSwitch(siblingsList[currentIndex - 1])} title="Previous">
+                    <ButtonInput disabled={currentIndex === 0} onClick={() => onSwitch(threadId, siblingsList[currentIndex - 1])} title="Previous">
                       <ChevronLeft size={16} />
                     </ButtonInput>
                     <div className="message-branch-indicator">
@@ -262,7 +257,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
                     </div>
                     <ButtonInput
                       disabled={currentIndex === siblingsList.length - 1}
-                      onClick={() => handleSwitch(siblingsList[currentIndex + 1])}
+                      onClick={() => onSwitch(threadId, siblingsList[currentIndex + 1])}
                       title="Next"
                     >
                       <ChevronRight size={16} />
@@ -343,14 +338,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
                   {copied ? <Check size={16} /> : <Copy size={16} />}
                 </ButtonInput>
 
-                <ButtonInput
-                  onClick={() => {
-                    setEditContent(message.content);
-                    setAttachments(message.attachments || []);
-                    setIsEditing(true);
-                  }}
-                  title="Edit"
-                >
+                <ButtonInput onClick={() => setIsEditing(true)} title="Edit">
                   <Pencil size={16} />
                 </ButtonInput>
 

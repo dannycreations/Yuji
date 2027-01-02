@@ -25,18 +25,18 @@ import { Checkbox } from '@yuji/client/components/shared/Checkbox';
 import { ButtonInput, SearchInput, SelectInput, SwitchInput, TagInput, TextareaInput, TextInput } from '@yuji/client/components/shared/InputArea';
 import { FullscreenModal } from '@yuji/client/components/shared/modal/FullscreenModal';
 import { PickerItem } from '@yuji/client/components/shared/PickerArea';
-import { getFilteredModels, getModelName } from '@yuji/client/helpers/ModelHelper';
+import { getFilteredModels } from '@yuji/client/helpers/ModelHelper';
 import { getVisibleMessages, sortThreadsByDate } from '@yuji/client/helpers/ThreadHelper';
 import { useChatAction, useRuntimeAction, useStoreAction } from '@yuji/client/hooks/useStore';
 import { LLMProvider } from '@yuji/client/providers/LLMProvider';
+import { StoreService } from '@yuji/client/services/StoreService';
 import { ToolService } from '@yuji/client/services/ToolService';
-import { downloadFile, formatError } from '@yuji/client/utilities/CommonUtil';
+import { downloadFile, formatError, toTitleCase } from '@yuji/client/utilities/CommonUtil';
 import { timeAgo } from '@yuji/client/utilities/TimeUtil';
 
 import type { LucideIcon } from 'lucide-react';
 import type { ChangeEvent, FC, ReactNode } from 'react';
 import type {
-  AppRuntimeState,
   ConfirmOptions,
   GlobalSetting,
   Instruction,
@@ -55,7 +55,7 @@ interface DiscoverySectionProps<T> {
   readonly refreshLabel: string;
   readonly refreshTitle: string;
   readonly getId: (item: T) => string;
-  readonly onRefresh: () => Promise<void>;
+  readonly onRefresh: () => Promise<boolean | undefined>;
   readonly filterItems: (items: readonly T[], search: string) => T[];
   readonly renderRow: (item: T) => ReactNode;
 }
@@ -74,20 +74,33 @@ const DiscoverySection = <T,>({
 }: DiscoverySectionProps<T>) => {
   const [search, setSearch] = useState('');
   const [refreshState, setRefreshState] = useState<'idle' | 'loading' | 'success'>('idle');
+  const resetTimerRef = useRef<number | null>(null);
 
-  const notifyError = useStoreAction((s, msg: string) => s.notify('error', msg));
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleRefresh = useCallback(async () => {
     setRefreshState('loading');
-    try {
-      await onRefresh();
-      setRefreshState('success');
-      setTimeout(() => setRefreshState('idle'), 2000);
-    } catch (error) {
+    const ok = await onRefresh();
+    if (!ok) {
       setRefreshState('idle');
-      notifyError(`Failed to refresh: ${formatError(error)}`);
+      return;
     }
-  }, [onRefresh, notifyError]);
+
+    setRefreshState('success');
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = window.setTimeout(() => {
+      setRefreshState('idle');
+      resetTimerRef.current = null;
+    }, 2000);
+  }, [onRefresh]);
 
   const filteredItems = useMemo(() => filterItems(items, search), [items, search, filterItems]);
 
@@ -227,13 +240,11 @@ export const ConnectionSection: FC<SettingSectionProps> = ({ settings, onChange 
 };
 
 export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly Model[] }> = ({ settings, availableModels, onChange }) => {
-  const updateStore = useStoreAction((s, f: (state: AppRuntimeState) => AppRuntimeState) => s.update(f));
-  const setAvailableModels = (models: Model[]) => updateStore((s: AppRuntimeState) => ({ ...s, availableModels: models }));
-
   const handleRefreshModels = useRuntimeAction(
     () =>
       Effect.gen(function* () {
         const llm = yield* LLMProvider;
+        const store = yield* StoreService;
         const result = yield* llm.fetchModels(settings);
 
         const apiModels = result.data.map(
@@ -245,7 +256,8 @@ export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly
             }) satisfies Model,
         );
 
-        setAvailableModels(apiModels);
+        yield* store.update((s) => ({ ...s, availableModels: apiModels }));
+        return true;
       }),
     'Failed to fetch models',
   );
@@ -277,7 +289,7 @@ export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly
         return (
           <div key={model.id} className={cn('settings-history-row', !isEnabled && 'opacity-60')}>
             <PickerItem
-              title={getModelName(availableModels, model.id)}
+              title={toTitleCase(model.name)}
               description={model.id}
               icon={Cpu}
               iconColor={model.color}
@@ -293,24 +305,23 @@ export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly
 };
 
 export const ToolsSection: FC<SettingSectionProps & { availableTools: readonly ToolDefinition[] }> = ({ settings, availableTools, onChange }) => {
-  const updateStore = useStoreAction((s, f: (state: AppRuntimeState) => AppRuntimeState) => s.update(f));
-  const setAvailableTools = (tools: ToolDefinition[]) => updateStore((s: AppRuntimeState) => ({ ...s, availableTools: tools }));
-
   const handleRefreshTools = useRuntimeAction(
     () =>
       Effect.gen(function* () {
         const toolService = yield* ToolService;
+        const store = yield* StoreService;
         const tools = yield* toolService.fetch(settings);
 
-        setAvailableTools([...tools]);
+        yield* store.update((s) => ({ ...s, availableTools: [...tools] }));
+        return true;
       }),
     'Failed to fetch tools',
   );
 
   const filterItems = useCallback((items: readonly ToolDefinition[], search: string) => {
-    if (!search) return [...items];
-    const s = search.toLowerCase();
-    return items.filter((t) => t.function.name.toLowerCase().includes(s) || t.function.description.toLowerCase().includes(s));
+    const query = search.trim().toLowerCase();
+    if (!query) return [...items];
+    return items.filter((t) => t.function.name.toLowerCase().includes(query) || t.function.description.toLowerCase().includes(query));
   }, []);
 
   const toggleTool = (toolName: string) => {
@@ -383,28 +394,32 @@ const SettingTable = <T,>({
   const totalPages = Math.ceil(items.length / size);
   useEffect(() => {
     if (totalPages === 0) {
-      return setCurrentPage(0);
-    }
-
-    if (currentPage >= totalPages) {
+      setCurrentPage(0);
+    } else if (currentPage >= totalPages) {
       setCurrentPage(totalPages - 1);
     }
   }, [items.length, totalPages, currentPage]);
 
   const currentItems = useMemo(() => items.slice(currentPage * size, (currentPage + 1) * size), [items, currentPage, size]);
 
-  const toggleSelectAll = () => {
-    const allSelected = currentItems.length > 0 && currentItems.every((item) => selectedIds.has(getId(item)));
-
-    if (allSelected) {
-      const next = new Set(selectedIds);
-      currentItems.forEach((item) => next.delete(getId(item)));
-      setSelectedIds(next);
-      return;
+  let selectedOnPage = 0;
+  for (let i = 0; i < currentItems.length; i++) {
+    if (selectedIds.has(getId(currentItems[i]))) {
+      selectedOnPage++;
     }
+  }
+  const allSelected = currentItems.length > 0 && selectedOnPage === currentItems.length;
+  const someSelected = selectedOnPage > 0 && !allSelected;
 
+  const toggleSelectAll = () => {
     const next = new Set(selectedIds);
-    currentItems.forEach((item) => next.add(getId(item)));
+    for (const item of currentItems) {
+      if (allSelected) {
+        next.delete(getId(item));
+      } else {
+        next.add(getId(item));
+      }
+    }
     setSelectedIds(next);
   };
 
@@ -433,15 +448,7 @@ const SettingTable = <T,>({
         <div className="settings-history-header">
           {!hideCheckbox && (
             <div className="settings-history-checkbox-col">
-              <Checkbox
-                checked={currentItems.length > 0 && currentItems.every((s) => selectedIds.has(getId(s)))}
-                indeterminate={
-                  currentItems.length > 0 &&
-                  !currentItems.every((s) => selectedIds.has(getId(s))) &&
-                  currentItems.some((s) => selectedIds.has(getId(s)))
-                }
-                onChange={toggleSelectAll}
-              />
+              <Checkbox checked={allSelected} indeterminate={someSelected} onChange={toggleSelectAll} />
             </div>
           )}
           <div className="flex-1 label-caps !text-text-primary">{headerLabel}</div>
@@ -493,25 +500,17 @@ const SettingTable = <T,>({
   );
 };
 
-const useExportThreads = (prefix: string, getAllIds: () => string[], errorPrefix: string) => {
-  const getThread = useStoreAction((s, id: string) => s.getThread(id));
-
-  return useRuntimeAction(
+const useExportThreads = (prefix: string, getAllIds: () => string[], errorPrefix: string) =>
+  useRuntimeAction(
     (selectedIds: Set<string>) =>
       Effect.gen(function* () {
+        const store = yield* StoreService;
         const ids = selectedIds.size > 0 ? Array.from(selectedIds) : getAllIds();
-        const dataToExport: Record<string, Thread> = {};
-
-        for (const id of ids) {
-          const thread = yield* Effect.promise(() => getThread(id));
-          if (thread) dataToExport[id] = thread;
-        }
-
+        const dataToExport = yield* store.getThreads(ids);
         downloadFile(JSON.stringify(dataToExport), `yuji-${prefix}-${new Date().toISOString().split('T')[0]}.json`, 'application/json');
       }),
     errorPrefix,
   );
-};
 
 const useDeleteSelectedThreads = (title: string, getConfirmMessage: (count: number) => string) => {
   const showConfirm = useStoreAction((s, config: ConfirmOptions) => s.setConfirm(config));
@@ -536,32 +535,28 @@ export const HistorySection: FC<{ threads: Record<string, ThreadMetadata> }> = (
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const onImportThreads = useChatAction((c, newThreads: Record<string, Thread>) => c.importThreads(newThreads));
+  const notifyError = useStoreAction((s, msg: string) => s.notify('error', msg));
 
   const handleExport = useExportThreads('history', () => Object.keys(threads), 'Failed to export history');
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const result = event.target?.result;
-        if (!result) {
-          return;
-        }
-
-        const json = JSON.parse(result as string);
-        const isValidImport = typeof json === 'object' && json !== null;
-
-        if (isValidImport) {
-          onImportThreads(json);
-        }
-      } catch (err) {
-        console.error('Failed to parse history file', err);
-      }
-    };
-    reader.readAsText(file);
     e.target.value = '';
+    if (!file) return;
+
+    file
+      .text()
+      .then((text) => {
+        const json = JSON.parse(text);
+        if (typeof json === 'object' && json !== null && !Array.isArray(json)) {
+          onImportThreads(json as Record<string, Thread>);
+        } else {
+          notifyError('Failed to import history: Invalid JSON format');
+        }
+      })
+      .catch((err) => {
+        notifyError(`Failed to parse history file: ${formatError(err)}`);
+      });
   };
 
   const handleDeleteSelected = useDeleteSelectedThreads(
@@ -620,16 +615,9 @@ export const ArchiveSection: FC<{ threads: Record<string, ThreadMetadata> }> = (
   const toggleArchive = useStoreAction((s, id: string) => s.toggleArchive(id));
   const getThread = useStoreAction((s, id: string) => s.getThread(id));
 
-  const handleExport = useExportThreads(
-    'archive',
-    () =>
-      Object.values(threads)
-        .filter((t) => t.archived)
-        .map((t) => t.id),
-    'Failed to export archive',
-  );
-
   const sortedThreads = useMemo(() => sortThreadsByDate(Object.values(threads).filter((t) => t.archived)), [threads]);
+
+  const handleExport = useExportThreads('archive', () => sortedThreads.map((t) => t.id), 'Failed to export archive');
 
   const [previewThread, setPreviewThread] = useState<Thread | null>(null);
 
@@ -640,11 +628,9 @@ export const ArchiveSection: FC<{ threads: Record<string, ThreadMetadata> }> = (
 
   const handlePreview = (id: string) => {
     getThread(id).then((thread) => {
-      if (!thread) {
-        return;
+      if (thread) {
+        setPreviewThread(thread);
       }
-
-      setPreviewThread(thread);
     });
   };
 

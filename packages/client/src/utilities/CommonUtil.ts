@@ -53,36 +53,17 @@ export const formatError = (err: unknown): string => {
     return err;
   }
 
-  const msg = (err as { readonly message?: string })?.message;
+  const msg = (err as { readonly message?: string } | null | undefined)?.message;
   if (msg) return msg;
 
-  return JSON.stringify(err);
+  return JSON.stringify(err) ?? String(err);
 };
 
 export const downloadFile = (content: string, filename: string, type = 'text/plain') => {
+  const url = URL.createObjectURL(new Blob([content], { type }));
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([content], { type }));
+  a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(a.href);
-};
-
-export const shallowEqual = (a: unknown, b: unknown): boolean => {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
-
-  const objA = a as Record<string, unknown>;
-  const objB = b as Record<string, unknown>;
-
-  const keysA = Object.keys(objA);
-  const keysB = Object.keys(objB);
-  if (keysA.length !== keysB.length) return false;
-
-  for (let i = 0; i < keysA.length; i++) {
-    const key = keysA[i];
-    if (!Object.prototype.hasOwnProperty.call(objB, key) || !Object.is(objA[key], objB[key])) {
-      return false;
-    }
-  }
-  return true;
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };

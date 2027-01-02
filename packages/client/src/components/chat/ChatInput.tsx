@@ -7,14 +7,13 @@ import { ButtonInput, TextareaInput } from '@yuji/client/components/shared/Input
 import { FilePicker, ModelPicker } from '@yuji/client/components/shared/PickerArea';
 import { getCurrentModelId, getModelName } from '@yuji/client/helpers/ModelHelper';
 import { useAttachment } from '@yuji/client/hooks/useAttachment';
-import { useClickOutside } from '@yuji/client/hooks/useClickOutside';
 import { useChatAction, useStore, useStoreAction } from '@yuji/client/hooks/useStore';
 
 import type { FC, KeyboardEvent } from 'react';
 import type { Attachment, GlobalSetting } from '@yuji/client/app/Schema';
 
 interface ChatInputProps {
-  readonly onSend: (text: string, attachments: Attachment[], options?: { readonly search?: boolean }) => void;
+  readonly onSend: (text: string, attachments: readonly Attachment[], options?: { readonly search?: boolean }) => void;
   readonly onStop: () => void;
   readonly isLoading: boolean;
   readonly initialInput?: string;
@@ -40,18 +39,16 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
   const availableModels = useStore((s) => s.availableModels);
 
   const updateSetting = useStoreAction((s, updates: Partial<GlobalSetting>) => s.updateSetting(updates));
-  const updateThreadModel = useChatAction((c, model: string) =>
-    c.updateActiveThread((s) => ({
-      ...s,
-      general: { ...s.general, model },
+  const updateThreadModel = useChatAction((c, tid: string, model: string) =>
+    c.updateThreadHeader(tid, (h) => ({
+      ...h,
+      general: { ...h.general, model },
     })),
   );
 
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [optimisticModelId, setOptimisticModelId] = useState<string | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
-
-  useClickOutside(pickerRef, () => setShowModelPicker(false));
 
   const currentModelId = useMemo(() => getCurrentModelId(activeThread, settings, availableModels), [settings, availableModels, activeThread]);
 
@@ -60,17 +57,20 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
     setShowModelPicker(false);
 
     startTransition(() => {
-      updateSetting({ model: modelId });
       if (activeThreadId) {
-        updateThreadModel(modelId);
+        updateThreadModel(activeThreadId, modelId);
+      } else {
+        updateSetting({ model: modelId });
       }
     });
   };
 
-  const isOptimisticResolved = optimisticModelId !== null && optimisticModelId === currentModelId;
-  if (isOptimisticResolved) {
+  if (optimisticModelId !== null && optimisticModelId === currentModelId) {
     setOptimisticModelId(null);
   }
+
+  const trimmedInput = input.trim();
+  const canSubmit = isLoading || trimmedInput.length > 0 || attachments.length > 0;
 
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey && settings.enterToSend) {
@@ -85,13 +85,11 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
       return;
     }
 
-    const trimmedInput = input.trim();
-    const hasAttachments = attachments.length > 0;
-    if (!trimmedInput && !hasAttachments) {
+    if (!trimmedInput && attachments.length === 0) {
       return;
     }
 
-    onSend(trimmedInput, [...attachments], {
+    onSend(trimmedInput, attachments, {
       search: isSearchEnabled,
     });
     setInput('');
@@ -103,7 +101,7 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
     <div className="chat-input-wrapper">
       <div className="chat-input-container shadow-2xl">
         <AttachmentGrid
-          attachments={[...attachments]}
+          attachments={attachments}
           onRemove={removeAttachment}
           className="chat-input-attachments scrollbar-hide"
           itemClassName="chat-input-attachment-item"
@@ -154,11 +152,7 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
             </ButtonInput>
           </div>
 
-          <button
-            onClick={handleSubmit}
-            disabled={!input.trim() && attachments.length === 0 && !isLoading}
-            className={cn('chat-input-submit', isLoading || input.trim() || attachments.length > 0 ? 'active' : 'inactive')}
-          >
+          <button onClick={handleSubmit} disabled={!canSubmit} className={cn('chat-input-submit', canSubmit ? 'active' : 'inactive')}>
             {isLoading ? <Square size={16} fill="currentColor" /> : <ArrowUp size={20} />}
           </button>
         </div>

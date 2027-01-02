@@ -1,28 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 
+const FRAME_INTERVAL_MS = 32;
+
 export const useSmoothTyping = (targetText: string, isStreaming: boolean) => {
-  const [displayedText, setDisplayedText] = useState(isStreaming ? '' : targetText);
+  const [displayedText, setDisplayedText] = useState(targetText);
   const targetTextRef = useRef(targetText);
-  const displayedTextRef = useRef(isStreaming ? '' : targetText);
-  const lastUpdateTimeRef = useRef(performance.now());
+  const displayedTextRef = useRef(targetText);
+  const lastUpdateTimeRef = useRef(0);
   const requestRef = useRef<number | null>(null);
 
-  // Sync refs with props
   useEffect(() => {
     targetTextRef.current = targetText;
-    // If not streaming, jump immediately to the target text
-    if (!isStreaming) {
-      setDisplayedText(targetText);
-      displayedTextRef.current = targetText;
-    }
-  }, [targetText, isStreaming]);
 
-  useEffect(() => {
-    if (!isStreaming) {
+    if (!isStreaming || targetText.length < displayedTextRef.current.length) {
       if (requestRef.current !== null) {
         cancelAnimationFrame(requestRef.current);
         requestRef.current = null;
       }
+      if (displayedTextRef.current !== targetText) {
+        displayedTextRef.current = targetText;
+        setDisplayedText(targetText);
+      }
+      return;
+    }
+
+    if (displayedTextRef.current.length >= targetText.length || requestRef.current !== null) {
       return;
     }
 
@@ -30,25 +32,29 @@ export const useSmoothTyping = (targetText: string, isStreaming: boolean) => {
       const target = targetTextRef.current;
       const current = displayedTextRef.current;
 
-      if (current.length < target.length) {
+      if (current.length >= target.length) {
+        requestRef.current = null;
+        return;
+      }
+
+      const elapsed = time - lastUpdateTimeRef.current;
+      if (elapsed >= FRAME_INTERVAL_MS) {
         const diff = target.length - current.length;
-        const elapsed = time - lastUpdateTimeRef.current;
-
-        // Base speed logic:
-        // We want to catch up with the target length.
-        // If diff is small, we type at a "natural" pace.
-        // If diff is large (e.g., several words arrived at once), we increase speed.
-
-        // We target to catch up within 100ms for responsiveness.
-        const speedMultiplier = Math.max(1, diff / 50); // More aggressive if far behind
-        const targetRate = 60 * speedMultiplier; // chars per second
+        const speedMultiplier = Math.max(1, diff / 50);
+        const targetRate = 60 * speedMultiplier;
         const charsToAdd = Math.ceil((targetRate * elapsed) / 1000);
 
         if (charsToAdd > 0) {
-          const nextText = target.slice(0, Math.min(target.length, current.length + charsToAdd));
-          setDisplayedText(nextText);
+          const nextLength = Math.min(target.length, current.length + charsToAdd);
+          const nextText = target.slice(0, nextLength);
           displayedTextRef.current = nextText;
+          setDisplayedText(nextText);
           lastUpdateTimeRef.current = time;
+
+          if (nextLength >= target.length) {
+            requestRef.current = null;
+            return;
+          }
         }
       }
 
@@ -57,13 +63,16 @@ export const useSmoothTyping = (targetText: string, isStreaming: boolean) => {
 
     lastUpdateTimeRef.current = performance.now();
     requestRef.current = requestAnimationFrame(animate);
+  }, [targetText, isStreaming]);
 
+  useEffect(() => {
     return () => {
       if (requestRef.current !== null) {
         cancelAnimationFrame(requestRef.current);
+        requestRef.current = null;
       }
     };
-  }, [isStreaming]);
+  }, []);
 
-  return displayedText;
+  return isStreaming ? displayedText : targetText;
 };

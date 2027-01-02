@@ -27,7 +27,7 @@ interface ModalProps {
 export const Modal: FC<ModalProps> = ({ isOpen, onClose, children, className, containerClassName }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  useClickOutside(containerRef, onClose);
+  useClickOutside(containerRef, onClose, undefined, isOpen);
 
   useEffect(() => {
     if (!isOpen) return;

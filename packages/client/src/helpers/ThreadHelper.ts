@@ -1,14 +1,35 @@
 import { DEFAULT_SYSTEM_PROMPT } from '@yuji/client/app/Constant';
-import { GlobalSetting, MODE_IDS, Model, Thread, ThreadMessage, ThreadMetadata } from '@yuji/client/app/Schema';
+import { MODE_IDS } from '@yuji/client/app/Schema';
 import { getModelId } from '@yuji/client/helpers/ModelHelper';
 import { randomId, truncate } from '@yuji/client/utilities/CommonUtil';
 
-import type { Mode } from '@yuji/client/app/Schema';
+import type { GlobalSetting, Mode, Model, Thread, ThreadHeader, ThreadMessage, ThreadMetadata } from '@yuji/client/app/Schema';
+
+const DAY_MS = 86_400_000;
 
 export const ensureValidMode = (mode: string | undefined | null): Mode => MODE_IDS.find((id) => id === mode) ?? 'chat';
 
 export const ensureAgentCapableMode = (mode: Mode, availableTools: ReadonlyArray<unknown>): Mode =>
   mode === 'agent' && availableTools.length === 0 ? 'chat' : mode;
+
+export const hasKeys = (record: Record<string, unknown>): boolean => {
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const toThreadMetadata = (thread: ThreadHeader | Thread): ThreadMetadata => ({
+  id: thread.id,
+  title: thread.title,
+  mode: thread.mode,
+  activeMessageId: thread.activeMessageId,
+  archived: thread.archived,
+  createdAt: thread.createdAt,
+  updatedAt: thread.updatedAt,
+});
 
 export const createInitialThread = (settings: GlobalSetting, availableModels: readonly Model[]): Thread => {
   const now = Date.now();
@@ -35,6 +56,20 @@ export const createInitialThread = (settings: GlobalSetting, availableModels: re
   };
 };
 
+const isEligibleForAutoTitle = (messages: Record<string, ThreadMessage>, messageId: string): boolean => {
+  let count = 0;
+  for (const key in messages) {
+    if (!Object.hasOwn(messages, key)) {
+      continue;
+    }
+    count++;
+    if (count > 1) {
+      return false;
+    }
+  }
+  return count === 0 || Object.hasOwn(messages, messageId);
+};
+
 export const generateThreadTitle = (thread: Thread, message: ThreadMessage): string => {
   if (message.role !== 'user') {
     return thread.title;
@@ -50,10 +85,7 @@ export const generateThreadTitle = (thread: Thread, message: ThreadMessage): str
     return thread.title;
   }
 
-  const msgCount = Object.keys(thread.messages).length;
-  // If no messages or only this message exists (during addMessage flow), generate title
-  const isEligibleForAutoTitle = msgCount === 0 || (msgCount === 1 && thread.messages[message.id]);
-  if (!isEligibleForAutoTitle) {
+  if (!isEligibleForAutoTitle(thread.messages, message.id)) {
     return thread.title;
   }
 
@@ -91,6 +123,39 @@ export const getMessagePath = (thread: Thread, messageId: string): ReadonlyArray
   return path.reverse();
 };
 
+export const getDescendantIds = (messages: Record<string, ThreadMessage>, rootId: string): string[] => {
+  const parentToChildren = new Map<string, string[]>();
+  for (const id in messages) {
+    if (!Object.hasOwn(messages, id)) {
+      continue;
+    }
+    const parentId = messages[id].parentId;
+    if (!parentId) {
+      continue;
+    }
+    const list = parentToChildren.get(parentId);
+    if (list) {
+      list.push(id);
+    } else {
+      parentToChildren.set(parentId, [id]);
+    }
+  }
+
+  const results: string[] = [];
+  const stack: string[] = [rootId];
+  while (stack.length > 0) {
+    const currentId = stack.pop()!;
+    results.push(currentId);
+    const children = parentToChildren.get(currentId);
+    if (children) {
+      for (const childId of children) {
+        stack.push(childId);
+      }
+    }
+  }
+  return results;
+};
+
 export const getBlockVersions = (thread: Thread, messageId: string): string[] => {
   const { messages } = thread;
   const msg = messages[messageId];
@@ -101,8 +166,17 @@ export const getBlockVersions = (thread: Thread, messageId: string): string[] =>
   const byTimestampAsc = (a: string, b: string) => (messages[a]?.timestamp || 0) - (messages[b]?.timestamp || 0);
 
   if (!msg.parentId) {
-    const roots = Object.values(messages).filter((m) => !m.parentId && m.role === msg.role);
-    return roots.length <= 1 ? [messageId] : roots.map((m) => m.id).sort(byTimestampAsc);
+    const roots: string[] = [];
+    for (const id in messages) {
+      if (!Object.hasOwn(messages, id)) {
+        continue;
+      }
+      const candidate = messages[id];
+      if (!candidate.parentId && candidate.role === msg.role) {
+        roots.push(id);
+      }
+    }
+    return roots.length <= 1 ? [messageId] : roots.sort(byTimestampAsc);
   }
 
   const parent = messages[msg.parentId];
@@ -127,11 +201,7 @@ export const findVersionLeaf = (thread: Thread, versionId: string): string => {
   while (true) {
     const msg = thread.messages[currentId];
     const children = msg?.childrenIds;
-    if (!children) {
-      break;
-    }
-
-    if (children.length === 0) {
+    if (!children || children.length === 0) {
       break;
     }
 
@@ -184,30 +254,27 @@ export const branchThreadPath = (
 } => {
   const path = getMessagePath(sourceThread, messageId);
   const branchedMessages: Record<string, ThreadMessage> = {};
+  const parentChildren = new Map<string, string[]>();
   const idMap = new Map<string, string>();
 
-  // Single pass to clone messages and map IDs
   for (let i = 0; i < path.length; i++) {
     const m = path[i];
     const newMsgId = randomId();
     idMap.set(m.id, newMsgId);
 
     const newParentId = m.parentId ? idMap.get(m.parentId) : undefined;
-    const branchedMsg: ThreadMessage = {
+    const childrenIds: string[] = [];
+    parentChildren.set(newMsgId, childrenIds);
+
+    branchedMessages[newMsgId] = {
       ...m,
       id: newMsgId,
       parentId: newParentId,
-      childrenIds: [],
+      childrenIds,
     };
 
-    branchedMessages[newMsgId] = branchedMsg;
-
     if (newParentId) {
-      const parent = branchedMessages[newParentId];
-      if (parent) {
-        const next = parent.childrenIds ? [...parent.childrenIds, newMsgId] : [newMsgId];
-        branchedMessages[newParentId] = { ...parent, childrenIds: next };
-      }
+      parentChildren.get(newParentId)?.push(newMsgId);
     }
   }
 
@@ -236,8 +303,8 @@ export const getFlattenedThreads = (
 ): FlattenedThreadItem[] => {
   const query = searchQuery.trim().toLowerCase();
   const todayStart = new Date().setHours(0, 0, 0, 0);
-  const yesterdayStart = todayStart - 86400000;
-  const last7DaysStart = todayStart - 518400000;
+  const yesterdayStart = todayStart - DAY_MS;
+  const last7DaysStart = todayStart - 6 * DAY_MS;
   const pinnedSet = pinnedThreadIds.length > 0 ? new Set(pinnedThreadIds) : null;
 
   const pinned: ThreadSummary[] = [];

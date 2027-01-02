@@ -14,7 +14,7 @@ import { SettingModal } from '@yuji/client/components/shared/modal/SettingModal'
 import { useChatAction, useStore, useStoreAction } from '@yuji/client/hooks/useStore';
 
 import type { FC } from 'react';
-import type { Instruction, Personalisation, Thread } from '@yuji/client/app/Schema';
+import type { Instruction, Mode, Personalisation, ThreadHeader } from '@yuji/client/app/Schema';
 import type { SettingTabItem } from '@yuji/client/components/shared/modal/SettingModal';
 
 interface ThreadSettingModalProps {
@@ -33,46 +33,56 @@ const THREAD_SETTING_TABS: ReadonlyArray<SettingTabItem<ThreadSettingTab>> = [
 export const ThreadSettingModal: FC<ThreadSettingModalProps> = ({ threadId, onClose }) => {
   const activeThread = useStore((s) => s.activeThread);
   const availableTools = useStore((s) => s.availableTools);
-  const [localThread, setLocalThread] = useState<Thread | null>(null);
+  const [localHeader, setLocalHeader] = useState<ThreadHeader | null>(null);
 
   const hasTools = availableTools.length > 0;
 
-  const onUpdateThread = useChatAction((c, tid: string, f: (thread: Thread, now: number) => Thread, options?: { metadataOnly?: boolean }) =>
-    c.updateThread(tid, f, options),
+  const onUpdateThreadHeader = useChatAction((c, tid: string, f: (header: ThreadHeader, now: number) => ThreadHeader) =>
+    c.updateThreadHeader(tid, f),
   );
-  const getThread = useStoreAction((s, id: string) => s.getThread(id));
+  const getThreadHeader = useStoreAction((s, id: string) => s.getThreadHeader(id));
 
-  const updateTargetThread = useCallback(
-    (targetId: string, f: (s: Thread, now: number) => Thread, metadataOnly = false) => {
-      onUpdateThread(targetId, f, { metadataOnly });
-      setLocalThread((prev) => (prev && prev.id === targetId ? f(prev, Date.now()) : prev));
+  const updateTargetHeader = useCallback(
+    (targetId: string, f: (h: ThreadHeader, now: number) => ThreadHeader) => {
+      onUpdateThreadHeader(targetId, f);
+      setLocalHeader((prev) => (prev && prev.id === targetId ? f(prev, Date.now()) : prev));
     },
-    [onUpdateThread],
+    [onUpdateThreadHeader],
   );
 
   const [activeTab, setActiveTab] = useState<ThreadSettingTab>('general');
 
   useEffect(() => {
     if (activeThread?.id === threadId) {
-      setLocalThread(null);
-    } else {
-      getThread(threadId).then((s) => s && setLocalThread(s));
+      setLocalHeader(null);
+      return;
     }
-  }, [threadId, activeThread?.id, getThread]);
 
-  const thread = activeThread?.id === threadId ? activeThread : localThread;
+    let cancelled = false;
+    getThreadHeader(threadId).then((header) => {
+      if (!cancelled && header) {
+        setLocalHeader(header);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [threadId, activeThread?.id, getThreadHeader]);
+
+  const thread = activeThread?.id === threadId ? activeThread : localHeader;
   if (!thread) return null;
 
-  const patchThread = (f: (s: Thread) => Thread, metadataOnly = false) => updateTargetThread(threadId, (s) => f(s), metadataOnly);
+  const patchHeader = (f: (h: ThreadHeader) => ThreadHeader) => updateTargetHeader(threadId, (h) => f(h));
 
-  const handleGeneral = (updates: Partial<Thread['general']>) => patchThread((s) => ({ ...s, general: { ...s.general, ...updates } }));
+  const handleGeneral = (updates: Partial<ThreadHeader['general']>) => patchHeader((h) => ({ ...h, general: { ...h.general, ...updates } }));
 
-  const patchInstruction = (updates: Partial<Instruction>) => patchThread((s) => ({ ...s, instruction: { ...s.instruction, ...updates } }));
+  const patchInstruction = (updates: Partial<Instruction>) => patchHeader((h) => ({ ...h, instruction: { ...h.instruction, ...updates } }));
 
   const patchPersonalisation = (updates: Partial<Personalisation>) =>
-    patchThread((s) => ({ ...s, personalisation: { ...s.personalisation, ...updates } }));
+    patchHeader((h) => ({ ...h, personalisation: { ...h.personalisation, ...updates } }));
 
-  const handleModeChange = (mode: 'chat' | 'agent') => patchThread((s) => ({ ...s, mode }), true);
+  const handleModeChange = (mode: Mode) => patchHeader((h) => ({ ...h, mode }));
 
   const renderContent = () => {
     switch (activeTab) {
@@ -82,7 +92,7 @@ export const ThreadSettingModal: FC<ThreadSettingModalProps> = ({ threadId, onCl
             <SettingField label="Chat Title">
               <TextInput
                 value={thread.title}
-                onChange={(e) => patchThread((s) => ({ ...s, title: e.target.value }), true)}
+                onChange={(e) => patchHeader((h) => ({ ...h, title: e.target.value }))}
                 placeholder="Enter chat title..."
               />
             </SettingField>

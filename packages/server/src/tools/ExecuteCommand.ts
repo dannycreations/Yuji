@@ -18,7 +18,9 @@ export const ExecuteCommand = defineTool(
   ExecuteCommandSchema,
   ({ command, cwd }) =>
     Effect.gen(function* () {
-      const output = yield* ChildProcess.make('cmd.exe', ['/c', command], { cwd }).pipe(
+      const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+      const flag = process.platform === 'win32' ? '/c' : '-c';
+      const output = yield* ChildProcess.make(shell, [flag, command], { cwd }).pipe(
         Effect.flatMap((child) => Stream.runCollect(Stream.decodeText(child.stdout))),
       );
       return output.join('');

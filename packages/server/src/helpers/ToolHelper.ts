@@ -44,7 +44,11 @@ interface FileProcessingError {
 export const forEachFile = <F extends { readonly path: string }, R>(
   files: ReadonlyArray<F>,
   processFile: (file: F) => Effect.Effect<R, unknown, Scope.Scope | ToolServices>,
-): Effect.Effect<Array<R | FileProcessingError>, never, Scope.Scope | ToolServices> =>
-  Effect.forEach(files, (file) =>
-    processFile(file).pipe(Effect.catch((error) => Effect.succeed<FileProcessingError>({ path: file.path, error: String(error) }))),
+): Effect.Effect<Array<R | FileProcessingError>, never, Scope.Scope | ToolServices> => {
+  const hasUniquePaths = files.length <= 1 || new Set(files.map((f) => f.path)).size === files.length;
+  return Effect.forEach(
+    files,
+    (file) => processFile(file).pipe(Effect.catch((error) => Effect.succeed<FileProcessingError>({ path: file.path, error: String(error) }))),
+    { concurrency: hasUniquePaths ? 'unbounded' : 1 },
   );
+};

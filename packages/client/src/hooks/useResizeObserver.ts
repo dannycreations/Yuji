@@ -13,14 +13,17 @@ export const useResizeObserver = (ref: RefObject<HTMLElement | null>): number =>
       return;
     }
 
+    let latestHeight = 0;
+
     const observer = new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      latestHeight = entry.contentRect.height;
+
       if (frameId.current !== null) return;
 
       frameId.current = requestAnimationFrame(() => {
-        const entry = entries[0];
-        if (entry) {
-          setHeight(entry.contentRect.height);
-        }
+        setHeight(latestHeight);
         frameId.current = null;
       });
     });
@@ -29,6 +32,7 @@ export const useResizeObserver = (ref: RefObject<HTMLElement | null>): number =>
     return () => {
       if (frameId.current !== null) {
         cancelAnimationFrame(frameId.current);
+        frameId.current = null;
       }
       observer.disconnect();
     };

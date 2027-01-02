@@ -1,5 +1,5 @@
 import { RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { ButtonInput } from '@yuji/client/components/shared/InputArea';
 import { FullscreenModal } from '@yuji/client/components/shared/modal/FullscreenModal';
@@ -46,30 +46,34 @@ interface MermaidFullscreenModalProps {
 export const MermaidFullscreenModal: FC<MermaidFullscreenModalProps> = ({ svg, onClose }) => {
   const [zoom, setZoom] = useState<ZoomState>(IDENTITY_ZOOM);
   const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState<Point>({ x: 0, y: 0 });
+  const dragStartRef = useRef<Point>({ x: 0, y: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const applyZoom = (factor: number, anchor: Point) => setZoom((current) => zoomAtAnchor(current, factor, anchor));
-
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
+  useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
-    const rect = container.getBoundingClientRect();
-    applyZoom(e.deltaY > 0 ? 0.9 : 1.1, { x: e.clientX - rect.left, y: e.clientY - rect.top });
-  };
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = container.getBoundingClientRect();
+      setZoom((current) => zoomAtAnchor(current, e.deltaY > 0 ? 0.9 : 1.1, { x: e.clientX - rect.left, y: e.clientY - rect.top }));
+    };
+
+    container.addEventListener('wheel', handleWheel, { passive: false });
+    return () => container.removeEventListener('wheel', handleWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
     setIsDragging(true);
-    setDragStart({ x: e.clientX - zoom.position.x, y: e.clientY - zoom.position.y });
+    dragStartRef.current = { x: e.clientX - zoom.position.x, y: e.clientY - zoom.position.y };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!isDragging) return;
-    setZoom((current) => ({ ...current, position: { x: e.clientX - dragStart.x, y: e.clientY - dragStart.y } }));
+    const { x, y } = dragStartRef.current;
+    setZoom((current) => ({ ...current, position: { x: e.clientX - x, y: e.clientY - y } }));
   };
 
   const handleMouseUp = () => {
@@ -81,7 +85,7 @@ export const MermaidFullscreenModal: FC<MermaidFullscreenModalProps> = ({ svg, o
     if (!container) return;
 
     const rect = container.getBoundingClientRect();
-    applyZoom(factor, { x: rect.width / 2, y: rect.height / 2 });
+    setZoom((current) => zoomAtAnchor(current, factor, { x: rect.width / 2, y: rect.height / 2 }));
   };
 
   return (
@@ -106,7 +110,6 @@ export const MermaidFullscreenModal: FC<MermaidFullscreenModalProps> = ({ svg, o
       <div
         ref={containerRef}
         className="w-full h-full overflow-hidden"
-        onWheel={handleWheel}
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}

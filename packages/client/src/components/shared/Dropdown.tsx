@@ -68,7 +68,7 @@ export const Dropdown: FC<DropdownProps> = ({ isOpen, onClose, triggerRef, child
   const ref = useRef<HTMLDivElement>(null);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
 
-  useClickOutside(ref, onClose, ignoreRef);
+  useClickOutside(ref, onClose, ignoreRef, isOpen);
 
   useEffect(() => {
     if (!isOpen) return;
