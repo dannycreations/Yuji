@@ -171,6 +171,7 @@ export const AppRuntimeState = AppStoreState.pipe(
   Schema.fieldsAssign({
     threads: Schema.Record(Schema.String, ThreadMetadata),
     activeThread: Schema.NullOr(Thread),
+    streamingContent: Schema.Record(Schema.String, Schema.String),
     isSidebarOpen: Schema.Boolean,
     isSettingOpen: Schema.Boolean,
     confirm: ConfirmState,

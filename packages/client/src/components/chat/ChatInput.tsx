@@ -33,9 +33,11 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
   const [isSearchEnabled, setIsSearchEnabled] = useState(false);
   const { attachments, onFileSelect, onPaste, removeAttachment, clearAttachments } = useAttachment();
 
-  const settings = useStore((s) => s.settings);
+  const settingsModel = useStore((s) => s.settings.model);
+  const disabledModels = useStore((s) => s.settings.disabledModels);
+  const enterToSend = useStore((s) => s.settings.enterToSend);
   const activeThreadId = useStore((s) => s.activeThreadId);
-  const activeThread = useStore((s) => s.activeThread);
+  const activeThreadModel = useStore((s) => s.activeThread?.general?.model);
   const availableModels = useStore((s) => s.availableModels);
 
   const updateSetting = useStoreAction((s, updates: Partial<GlobalSetting>) => s.updateSetting(updates));
@@ -50,7 +52,10 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
   const [optimisticModelId, setOptimisticModelId] = useState<string | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
 
-  const currentModelId = useMemo(() => getCurrentModelId(activeThread, settings, availableModels), [settings, availableModels, activeThread]);
+  const currentModelId = useMemo(
+    () => getCurrentModelId(activeThreadModel, settingsModel, disabledModels, availableModels),
+    [activeThreadModel, settingsModel, disabledModels, availableModels],
+  );
 
   const handleModelSelect = (modelId: string) => {
     setOptimisticModelId(modelId);
@@ -73,7 +78,7 @@ export const ChatInput: FC<ChatInputProps> = ({ onSend, onStop, isLoading, initi
   const canSubmit = isLoading || trimmedInput.length > 0 || attachments.length > 0;
 
   const handleKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey && settings.enterToSend) {
+    if (e.key === 'Enter' && !e.shiftKey && enterToSend) {
       e.preventDefault();
       handleSubmit();
     }

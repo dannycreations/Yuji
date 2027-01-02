@@ -1,9 +1,16 @@
+import { timingSafeEqual } from 'node:crypto';
 import { Config, Effect, Option } from 'effect';
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from 'effect/http';
 
-const isLocalhost = (address: string) => address === 'localhost' || address === '127.0.0.1' || address === '::ffff:127.0.0.1' || address === '::1';
+const LOCALHOST_ADDRESSES = new Set(['localhost', '127.0.0.1', '::ffff:127.0.0.1', '::1']);
 
 const serverApiKeyConfig = Config.String('SERVER_API_KEY');
+
+const keysMatch = (provided: string, expected: string): boolean => {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
 
 export const authMiddleware = HttpRouter.middleware(
   (httpApp) =>
@@ -12,7 +19,7 @@ export const authMiddleware = HttpRouter.middleware(
       const remoteAddress = Option.getOrElse(request.remoteAddress ?? Option.none(), () => '');
 
       // If it's localhost, we allow it to be without bearer key
-      if (isLocalhost(remoteAddress)) {
+      if (LOCALHOST_ADDRESSES.has(remoteAddress)) {
         return yield* httpApp;
       }
 
@@ -28,8 +35,8 @@ export const authMiddleware = HttpRouter.middleware(
         return yield* HttpServerResponse.json({ error: 'Unauthorized: Missing or invalid Bearer key' }, { status: 401 });
       }
 
-      const key = authHeader.substring(7);
-      if (key !== expectedKey) {
+      const key = authHeader.slice(7);
+      if (!keysMatch(key, expectedKey)) {
         return yield* HttpServerResponse.json({ error: 'Unauthorized: Invalid key' }, { status: 401 });
       }
 

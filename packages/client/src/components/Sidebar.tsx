@@ -8,7 +8,7 @@ import { ThreadSettingModal } from '@yuji/client/components/setting/ThreadSettin
 import { Dropdown, DropdownItem } from '@yuji/client/components/shared/Dropdown';
 import { ButtonInput, SearchInput } from '@yuji/client/components/shared/InputArea';
 import { ModePicker } from '@yuji/client/components/shared/PickerArea';
-import { getFlattenedThreads, sortThreadsByDate } from '@yuji/client/helpers/ThreadHelper';
+import { getFlattenedThreads } from '@yuji/client/helpers/ThreadHelper';
 import { useChatAction, useStore, useStoreAction } from '@yuji/client/hooks/useStore';
 import { getFirstChar } from '@yuji/client/utilities/CommonUtil';
 
@@ -59,7 +59,6 @@ export const Sidebar: FC = () => {
 
   const menuTriggerRef = useRef<HTMLButtonElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const [isScrolling, setIsScrolling] = useState(false);
   const scrollTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -73,10 +72,10 @@ export const Sidebar: FC = () => {
   const pinnedSet = useMemo(() => new Set(pinnedThreadIds), [pinnedThreadIds]);
   const backgroundSet = useMemo(() => new Set(backgroundThreadIds), [backgroundThreadIds]);
 
-  const flattenedThreads = useMemo(() => {
-    const sorted = sortThreadsByDate(Object.values(threads));
-    return getFlattenedThreads(sorted, searchQuery, pinnedThreadIds);
-  }, [threads, searchQuery, pinnedThreadIds]);
+  const flattenedThreads = useMemo(
+    () => getFlattenedThreads(Object.values(threads), searchQuery, pinnedThreadIds),
+    [threads, searchQuery, pinnedThreadIds],
+  );
 
   const virtualizer = useVirtualizer({
     count: flattenedThreads.length,
@@ -94,12 +93,12 @@ export const Sidebar: FC = () => {
   const lastRenderedIndex = virtualItems.length > 0 ? virtualItems[virtualItems.length - 1].index : -1;
 
   useEffect(() => {
-    if (lastRenderedIndex < 0 || lastRenderedIndex !== flattenedThreads.length - 1) {
+    if (searchQuery.trim() || lastRenderedIndex < 0 || lastRenderedIndex !== flattenedThreads.length - 1) {
       return;
     }
 
     loadMoreThreads();
-  }, [lastRenderedIndex, flattenedThreads.length, loadMoreThreads]);
+  }, [searchQuery, lastRenderedIndex, flattenedThreads.length, loadMoreThreads]);
 
   const menuThreadMetadata = menuOpenId ? threads[menuOpenId] : null;
 
@@ -152,15 +151,16 @@ export const Sidebar: FC = () => {
         </div>
 
         <div
-          className={cn('sidebar-content scrollbar-autohide', isScrolling && 'scrolling')}
+          className="sidebar-content scrollbar-autohide"
           ref={scrollContainerRef}
-          onScroll={() => {
-            setIsScrolling(true);
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            el.classList.add('scrolling');
             if (scrollTimerRef.current !== null) {
               window.clearTimeout(scrollTimerRef.current);
             }
             scrollTimerRef.current = window.setTimeout(() => {
-              setIsScrolling(false);
+              el.classList.remove('scrolling');
               scrollTimerRef.current = null;
             }, 1500);
           }}

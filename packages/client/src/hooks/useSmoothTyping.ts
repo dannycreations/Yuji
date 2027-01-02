@@ -6,21 +6,31 @@ export const useSmoothTyping = (targetText: string, isStreaming: boolean) => {
   const [displayedText, setDisplayedText] = useState(targetText);
   const targetTextRef = useRef(targetText);
   const displayedTextRef = useRef(targetText);
+  const wasStreamingRef = useRef(isStreaming);
   const lastUpdateTimeRef = useRef(0);
   const requestRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const wasStreaming = wasStreamingRef.current;
+    wasStreamingRef.current = isStreaming;
     targetTextRef.current = targetText;
 
-    if (!isStreaming || targetText.length < displayedTextRef.current.length) {
+    if (!isStreaming) {
       if (requestRef.current !== null) {
         cancelAnimationFrame(requestRef.current);
         requestRef.current = null;
       }
-      if (displayedTextRef.current !== targetText) {
-        displayedTextRef.current = targetText;
-        setDisplayedText(targetText);
+      displayedTextRef.current = targetText;
+      return;
+    }
+
+    if (!wasStreaming || targetText.length < displayedTextRef.current.length) {
+      if (requestRef.current !== null) {
+        cancelAnimationFrame(requestRef.current);
+        requestRef.current = null;
       }
+      displayedTextRef.current = targetText;
+      setDisplayedText(targetText);
       return;
     }
 

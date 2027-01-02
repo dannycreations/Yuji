@@ -1,6 +1,8 @@
 import { toTitleCase } from '@yuji/client/utilities/CommonUtil';
 
-import type { GlobalSetting, Model, Thread } from '@yuji/client/app/Schema';
+import type { Model } from '@yuji/client/app/Schema';
+
+const byNameAsc = (a: Model, b: Model): number => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
 export const getFilteredModels = (
   availableModels: readonly Model[],
@@ -12,34 +14,39 @@ export const getFilteredModels = (
   const query = search.trim().toLowerCase();
   const disabledSet = disabledModels.length > 0 ? new Set(disabledModels) : null;
 
-  const filtered: Model[] = [];
+  const enabled: Model[] = [];
+  const disabled: Model[] = [];
+
   for (let i = 0; i < availableModels.length; i++) {
     const m = availableModels[i];
-    if (!includeDisabled && disabledSet?.has(m.id)) {
+    const isDisabled = disabledSet?.has(m.id) ?? false;
+    if (isDisabled && !includeDisabled) {
       continue;
     }
 
     const matchesQuery = !query || m.name.toLowerCase().includes(query) || m.id.toLowerCase().includes(query);
-    if (matchesQuery) {
-      filtered.push(m);
+    if (!matchesQuery) {
+      continue;
+    }
+
+    if (isDisabled) {
+      disabled.push(m);
+    } else {
+      enabled.push(m);
     }
   }
 
-  return filtered.sort((a, b) => {
-    if (includeDisabled && disabledSet) {
-      // Disabled models sort last when they are included at all.
-      const aDisabled = disabledSet.has(a.id) ? 1 : 0;
-      const bDisabled = disabledSet.has(b.id) ? 1 : 0;
-      if (aDisabled !== bDisabled) return aDisabled - bDisabled;
-    }
+  enabled.sort(byNameAsc);
+  if (disabled.length === 0) {
+    return enabled;
+  }
 
-    // Plain comparison, because locale collation is not worth the cost here.
-    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
-  });
+  disabled.sort(byNameAsc);
+  return enabled.concat(disabled);
 };
 
-export const getModelId = (settings: GlobalSetting, availableModels: readonly Model[]): string => {
-  const disabledSet = settings.disabledModels.length > 0 ? new Set(settings.disabledModels) : null;
+export const getModelId = (model: string, disabledModels: readonly string[], availableModels: readonly Model[]): string => {
+  const disabledSet = disabledModels.length > 0 ? new Set(disabledModels) : null;
   let firstActiveId = '';
 
   for (let i = 0; i < availableModels.length; i++) {
@@ -49,7 +56,7 @@ export const getModelId = (settings: GlobalSetting, availableModels: readonly Mo
         firstActiveId = m.id;
       }
 
-      if (m.id === settings.model) {
+      if (m.id === model) {
         return m.id;
       }
     }
@@ -58,10 +65,16 @@ export const getModelId = (settings: GlobalSetting, availableModels: readonly Mo
   return firstActiveId;
 };
 
-export const getCurrentModelId = (activeThread: Thread | null, settings: GlobalSetting, availableModels: readonly Model[]): string => {
-  const threadModelId = activeThread?.general?.model;
-  const hasModelId = threadModelId && !settings.disabledModels.includes(threadModelId);
-  return hasModelId ? threadModelId : getModelId(settings, availableModels);
+export const getCurrentModelId = (
+  threadModel: string | undefined,
+  settingsModel: string,
+  disabledModels: readonly string[],
+  availableModels: readonly Model[],
+): string => {
+  if (threadModel && !disabledModels.includes(threadModel)) {
+    return threadModel;
+  }
+  return getModelId(settingsModel, disabledModels, availableModels);
 };
 
 export const getModelName = (availableModels: readonly Model[], modelId: string): string => {

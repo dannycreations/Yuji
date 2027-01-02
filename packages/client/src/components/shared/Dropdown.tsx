@@ -123,7 +123,7 @@ export const Dropdown: FC<DropdownProps> = ({ isOpen, onClose, triggerRef, child
           left = viewportWidth - dropdownRect.width - 4;
         }
 
-        setCoords({ top, left });
+        setCoords((prev) => (prev && prev.top === top && prev.left === left ? prev : { top, left }));
       } else if (!isOpen) {
         setCoords(null);
       }

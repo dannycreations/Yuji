@@ -1,71 +1,22 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { cn } from 'cn';
+import { Effect } from 'effect';
 import { Bot } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { INITIAL_SUGGESTIONS, SEARCH_INSTRUCTION } from '@yuji/client/app/Constant';
 import { ChatInput } from '@yuji/client/components/chat/ChatInput';
 import { ChatMessageBubble } from '@yuji/client/components/chat/ChatMessageBubble';
-import { getBlockVersions, getVisibleMessages, hasKeys } from '@yuji/client/helpers/ThreadHelper';
+import { getSiblingsById, getVisibleMessages, hasKeys } from '@yuji/client/helpers/ThreadHelper';
 import { getGreeting } from '@yuji/client/helpers/UserHelper';
 import { useResizeObserver } from '@yuji/client/hooks/useResizeObserver';
 import { useChatAction, useStore, useStoreAction } from '@yuji/client/hooks/useStore';
 
 import type { FC } from 'react';
-import type { Attachment, Thread, ThreadMessage } from '@yuji/client/app/Schema';
+import type { Attachment } from '@yuji/client/app/Schema';
 
 const EMPTY_SIBLINGS: readonly string[] = [];
-
-interface MessageItemProps {
-  readonly index: number;
-  readonly message: ThreadMessage;
-  readonly activeThread: Thread;
-  readonly isLoading: boolean;
-  readonly isLast: boolean;
-  readonly measureElement: (el: HTMLElement | null) => void;
-}
-
-const MessageItem: FC<MessageItemProps> = ({ index, message, activeThread, isLoading, isLast, measureElement }) => {
-  const parentChildren = message.parentId ? activeThread.messages[message.parentId]?.childrenIds : undefined;
-  const prevSiblingsRef = useRef<readonly string[]>(EMPTY_SIBLINGS);
-  const prevParentChildrenRef = useRef<readonly string[] | undefined>(undefined);
-  const prevMessageRoleRef = useRef(message.role);
-
-  const siblings = useMemo(() => {
-    if (
-      message.parentId &&
-      prevSiblingsRef.current !== EMPTY_SIBLINGS &&
-      parentChildren === prevParentChildrenRef.current &&
-      message.role === prevMessageRoleRef.current
-    ) {
-      return prevSiblingsRef.current;
-    }
-
-    const next = getBlockVersions(activeThread, message.id);
-    const prev = prevSiblingsRef.current;
-    if (prev.length === next.length && prev.every((id, i) => id === next[i])) {
-      prevParentChildrenRef.current = parentChildren;
-      prevMessageRoleRef.current = message.role;
-      return prev;
-    }
-
-    prevSiblingsRef.current = next;
-    prevParentChildrenRef.current = parentChildren;
-    prevMessageRoleRef.current = message.role;
-    return next;
-  }, [activeThread, message.id, message.parentId, message.role, parentChildren]);
-
-  return (
-    <div ref={measureElement} data-index={index} className="w-full">
-      <ChatMessageBubble
-        message={message}
-        threadId={activeThread.id}
-        siblings={siblings}
-        isThinking={isLoading && isLast && message.role === 'assistant'}
-      />
-    </div>
-  );
-};
+const EMPTY_SIBLINGS_MAP: ReadonlyMap<string, readonly string[]> = new Map();
 
 export const ChatInterface: FC = () => {
   const activeThreadId = useStore((s) => s.activeThreadId);
@@ -80,7 +31,7 @@ export const ChatInterface: FC = () => {
   const onSend = useChatAction((c, content: string, attachments?: ReadonlyArray<Attachment>, options?: { readonly search?: boolean }) =>
     c.sendMessage(content, attachments, options?.search ? { instruction: SEARCH_INSTRUCTION } : undefined),
   );
-  const onStop = useChatAction((c) => c.stop(activeThreadId || undefined));
+  const onStop = useChatAction((c) => (activeThreadId ? c.stop(activeThreadId) : Effect.void));
 
   const loadMessages = useStoreAction((s, id: string) => s.loadMessages(id));
 
@@ -88,6 +39,18 @@ export const ChatInterface: FC = () => {
   const containerHeight = useResizeObserver(scrollAreaRef);
 
   const visibleMessages = useMemo(() => (activeThread ? getVisibleMessages(activeThread) : []), [activeThread]);
+  const siblingsById = useMemo(
+    () => (activeThread && visibleMessages.length > 0 ? getSiblingsById(activeThread, visibleMessages) : EMPTY_SIBLINGS_MAP),
+    [activeThread, visibleMessages],
+  );
+
+  const handleSend = useCallback(
+    (content: string, attachments?: ReadonlyArray<Attachment>, options?: { readonly search?: boolean }) => {
+      setPendingInput(undefined);
+      onSend(content, attachments, options);
+    },
+    [onSend],
+  );
 
   const isAtBottomRef = useRef(true);
   const [isReady, setIsReady] = useState(false);
@@ -180,8 +143,8 @@ export const ChatInterface: FC = () => {
 
             {showSuggestions && (
               <div className="suggestion-grid">
-                {INITIAL_SUGGESTIONS.map((suggestion, idx) => (
-                  <button key={idx} onClick={() => setPendingInput(suggestion.prompt)} className="suggestion-item">
+                {INITIAL_SUGGESTIONS.map((suggestion) => (
+                  <button key={suggestion.label} onClick={() => setPendingInput(suggestion.prompt)} className="suggestion-item">
                     <suggestion.icon size={20} className="suggestion-item-icon text-text-tertiary" />
                     <div className="suggestion-item-label">{suggestion.label}</div>
                     <div className="suggestion-item-prompt">{suggestion.prompt}</div>
@@ -202,32 +165,26 @@ export const ChatInterface: FC = () => {
                   transform: `translateY(${virtualItems[0]?.start ?? 0}px)`,
                 }}
               >
-                {virtualItems.map((virtualRow) => (
-                  <MessageItem
-                    key={virtualRow.key}
-                    index={virtualRow.index}
-                    message={visibleMessages[virtualRow.index]}
-                    activeThread={activeThread!}
-                    isLoading={isLoading}
-                    isLast={virtualRow.index === visibleMessages.length - 1}
-                    measureElement={virtualizer.measureElement}
-                  />
-                ))}
+                {virtualItems.map((virtualRow) => {
+                  const message = visibleMessages[virtualRow.index];
+                  return (
+                    <div key={virtualRow.key} ref={virtualizer.measureElement} data-index={virtualRow.index} className="w-full">
+                      <ChatMessageBubble
+                        message={message}
+                        threadId={activeThread!.id}
+                        siblings={siblingsById.get(message.id) ?? EMPTY_SIBLINGS}
+                        isThinking={isLoading && virtualRow.index === visibleMessages.length - 1 && message.role === 'assistant'}
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
         )}
       </div>
 
-      <ChatInput
-        onSend={(...args) => {
-          setPendingInput(undefined);
-          onSend(...args);
-        }}
-        onStop={onStop}
-        isLoading={isLoading}
-        initialInput={pendingInput}
-      />
+      <ChatInput onSend={handleSend} onStop={onStop} isLoading={isLoading} initialInput={pendingInput} />
     </main>
   );
 };

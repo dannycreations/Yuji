@@ -1,8 +1,12 @@
 import { Context, Effect, Layer } from 'effect';
 import { openDB } from 'idb';
 
+import { toThreadMetadata } from '@yuji/client/helpers/ThreadHelper';
+
 import type { IDBPDatabase } from 'idb';
 import type { AppStoreState, Thread, ThreadHeader, ThreadMessage, ThreadMetadata } from '@yuji/client/app/Schema';
+
+export type ThreadCursor = readonly [updatedAt: number, id: string];
 
 export interface MessageChanges {
   readonly headerPatch?: Partial<ThreadHeader>;
@@ -14,7 +18,7 @@ export interface StorageService {
   readonly getMetadata: () => Effect.Effect<AppStoreState | null, Error>;
   readonly saveMetadata: (metadata: AppStoreState) => Effect.Effect<void, Error>;
 
-  readonly getThreadsMetadata: (options?: { lastKey?: IDBValidKey; limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
+  readonly getThreadsMetadata: (options?: { lastKey?: ThreadCursor; limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
   readonly searchThreads: (query: string, options?: { limit?: number }) => Effect.Effect<ReadonlyArray<ThreadMetadata>, Error>;
   readonly getThread: (id: string) => Effect.Effect<Thread | null, Error>;
   readonly getThreads: (ids: ReadonlyArray<string>) => Effect.Effect<Record<string, Thread>, Error>;
@@ -33,13 +37,15 @@ export interface StorageService {
 export const StorageService = Context.Service<StorageService>('@services/StorageService');
 
 const DB_NAME = 'yuji-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = {
   METADATA: 'metadata',
   THREADS: 'threads',
   MESSAGES: 'messages',
 } as const;
+
+type StoredThreadMessage = ThreadMessage & { threadId?: string };
 
 const toError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)));
 
@@ -59,10 +65,11 @@ const stripMessages = (thread: ThreadHeader | Thread): ThreadHeader => {
   return header;
 };
 
-const buildThread = (header: ThreadHeader, messages: ReadonlyArray<ThreadMessage>): Thread => {
+const buildThread = (header: ThreadHeader, messages: ReadonlyArray<StoredThreadMessage>): Thread => {
   const messagesRecord: Record<string, ThreadMessage> = {};
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
+    delete m.threadId;
     messagesRecord[m.id] = m;
   }
   return { ...header, messages: messagesRecord };
@@ -81,16 +88,37 @@ export const StorageServiceLive = Layer.effect(
 
       if (!openingDB) {
         openingDB = openDB(DB_NAME, DB_VERSION, {
-          upgrade(db) {
-            db.createObjectStore(STORES.METADATA, { keyPath: 'id' });
+          upgrade(db, oldVersion, _newVersion, tx) {
+            if (oldVersion < 1) {
+              db.createObjectStore(STORES.METADATA, { keyPath: 'id' });
 
-            const threadStore = db.createObjectStore(STORES.THREADS, { keyPath: 'id' });
-            threadStore.createIndex('title', 'title');
-            threadStore.createIndex('updatedAt', 'updatedAt');
+              const threadStore = db.createObjectStore(STORES.THREADS, { keyPath: 'id' });
+              threadStore.createIndex('updatedAt_id', ['updatedAt', 'id']);
 
-            const messageStore = db.createObjectStore(STORES.MESSAGES, { keyPath: ['threadId', 'id'] });
-            messageStore.createIndex('threadId_parentId', ['threadId', 'parentId']);
-            messageStore.createIndex('threadId_timestamp', ['threadId', 'timestamp']);
+              db.createObjectStore(STORES.MESSAGES, { keyPath: ['threadId', 'id'] });
+              return;
+            }
+
+            if (oldVersion < 2) {
+              const threadStore = tx.objectStore(STORES.THREADS);
+              if (threadStore.indexNames.contains('title')) {
+                threadStore.deleteIndex('title');
+              }
+              if (threadStore.indexNames.contains('updatedAt')) {
+                threadStore.deleteIndex('updatedAt');
+              }
+              if (!threadStore.indexNames.contains('updatedAt_id')) {
+                threadStore.createIndex('updatedAt_id', ['updatedAt', 'id']);
+              }
+
+              const messageStore = tx.objectStore(STORES.MESSAGES);
+              if (messageStore.indexNames.contains('threadId_parentId')) {
+                messageStore.deleteIndex('threadId_parentId');
+              }
+              if (messageStore.indexNames.contains('threadId_timestamp')) {
+                messageStore.deleteIndex('threadId_timestamp');
+              }
+            }
           },
         }).then(
           (db) => {
@@ -136,7 +164,11 @@ export const StorageServiceLive = Layer.effect(
         Effect.gen(function* () {
           const db = yield* getDB;
           const metadata = yield* tryStorage(() => db.get(STORES.METADATA, 'current'));
-          return (metadata as AppStoreState | undefined) ?? null;
+          if (!metadata) {
+            return null;
+          }
+          delete (metadata as { id?: string }).id;
+          return metadata as AppStoreState;
         }),
 
       saveMetadata: (metadata) =>
@@ -153,13 +185,13 @@ export const StorageServiceLive = Layer.effect(
 
           return yield* tryStorage(async () => {
             const tx = db.transaction(STORES.THREADS, 'readonly');
-            const index = tx.store.index('updatedAt');
-            const range = lastKey !== undefined ? IDBKeyRange.upperBound(lastKey, true) : null;
+            const index = tx.store.index('updatedAt_id');
+            const range = lastKey !== undefined ? IDBKeyRange.upperBound([lastKey[0], lastKey[1]], true) : null;
             const results: ThreadMetadata[] = [];
 
             let cursor = await index.openCursor(range, 'prev');
             while (cursor && results.length < limit) {
-              results.push(cursor.value as ThreadMetadata);
+              results.push(toThreadMetadata(cursor.value as ThreadHeader));
               cursor = await cursor.continue();
             }
 
@@ -177,23 +209,18 @@ export const StorageServiceLive = Layer.effect(
         return Effect.gen(function* () {
           const db = yield* getDB;
           return yield* tryStorage(async () => {
-            const tx = db.transaction(STORES.THREADS, 'readonly');
-            const index = tx.store.index('updatedAt');
-            const results: ThreadMetadata[] = [];
+            const allThreads = (await db.getAll(STORES.THREADS)) as ThreadHeader[];
+            const matches: ThreadMetadata[] = [];
 
-            let cursor = await index.openCursor(null, 'prev');
-            while (cursor) {
-              const thread = cursor.value as ThreadMetadata;
+            for (let i = 0; i < allThreads.length; i++) {
+              const thread = allThreads[i];
               if (thread.title.toLowerCase().includes(normalizedQuery)) {
-                results.push(thread);
-                if (results.length >= limit) {
-                  break;
-                }
+                matches.push(toThreadMetadata(thread));
               }
-              cursor = await cursor.continue();
             }
 
-            return results;
+            matches.sort((a, b) => b.updatedAt - a.updatedAt);
+            return matches.length > limit ? matches.slice(0, limit) : matches;
           });
         });
       },
@@ -210,7 +237,7 @@ export const StorageServiceLive = Layer.effect(
             if (!thread) {
               return null;
             }
-            return buildThread(thread as ThreadHeader, messages as ThreadMessage[]);
+            return buildThread(thread as ThreadHeader, messages as StoredThreadMessage[]);
           });
         }),
 
@@ -226,7 +253,7 @@ export const StorageServiceLive = Layer.effect(
                 const entries = await Promise.all(
                   ids.map(async (id) => {
                     const [thread, messages] = await Promise.all([threadStore.get(id), messageStore.getAll(threadMessagesRange(id))]);
-                    return thread ? ([id, buildThread(thread as ThreadHeader, messages as ThreadMessage[])] as const) : null;
+                    return thread ? ([id, buildThread(thread as ThreadHeader, messages as StoredThreadMessage[])] as const) : null;
                   }),
                 );
 

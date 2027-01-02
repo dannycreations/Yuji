@@ -13,4 +13,5 @@ export const SystemInfo = defineTool(
     Effect.gen(function* () {
       return { os: getFriendlyOSName(), shell: yield* getAvailableShells() };
     }).pipe(Effect.catch((error) => Effect.succeed({ error: String(error) }))),
+  { readOnly: true },
 );

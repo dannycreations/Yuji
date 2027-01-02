@@ -151,7 +151,7 @@ export const TagInput: FC<TagInputProps> = ({ tags, onChange, placeholder, maxLe
         className="input-tag"
         placeholder={tags.length === 0 ? placeholder : ''}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === 'Tab') {
+          if (e.key === 'Enter' || (e.key === 'Tab' && e.currentTarget.value.trim())) {
             e.preventDefault();
             addTag(e.currentTarget.value);
             e.currentTarget.value = '';

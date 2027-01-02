@@ -1,7 +1,7 @@
 import { Context, Effect, Fiber, Layer, Schema, Stream } from 'effect';
 
 import { MessageNotFoundError, ThreadNotFoundError } from '@yuji/client/app/Error';
-import { ThreadMetadata } from '@yuji/client/app/Schema';
+import { Thread } from '@yuji/client/app/Schema';
 import {
   branchThreadPath,
   createInitialThread,
@@ -17,7 +17,16 @@ import { StoreService } from '@yuji/client/services/StoreService';
 import { ToolService } from '@yuji/client/services/ToolService';
 import { formatError, randomId } from '@yuji/client/utilities/CommonUtil';
 
-import type { AppRuntimeState, Attachment, Mode, Thread, ThreadHeader, ThreadMessage, ToolCall } from '@yuji/client/app/Schema';
+import type {
+  AppRuntimeState,
+  Attachment,
+  Mode,
+  ThreadHeader,
+  ThreadMessage,
+  ThreadMetadata,
+  ToolCall,
+  ToolExecuteResponse,
+} from '@yuji/client/app/Schema';
 
 export interface ChatService {
   readonly createThread: (mode?: Mode) => Effect.Effect<ThreadMetadata, Error>;
@@ -76,6 +85,68 @@ export const ChatService = Context.Service<ChatService>('@services/ChatService')
 const UI_UPDATE_INTERVAL = 60;
 const STORAGE_SAVE_INTERVAL = 3000;
 const MAX_AGENT_TURNS = 20;
+
+const withoutStreamingKey = (streamingContent: AppRuntimeState['streamingContent'], id?: string): AppRuntimeState['streamingContent'] => {
+  if (!id || !Object.hasOwn(streamingContent, id)) {
+    return streamingContent;
+  }
+  const next = { ...streamingContent };
+  delete next[id];
+  return next;
+};
+
+const commitMessagesToState = (
+  curr: AppRuntimeState,
+  threadId: string,
+  options: {
+    readonly messages: ReadonlyArray<ThreadMessage>;
+    readonly activeMessageId?: string;
+    readonly updatedAt?: number;
+    readonly clearStreamingId?: string;
+  },
+): AppRuntimeState => {
+  const nextStreaming = withoutStreamingKey(curr.streamingContent, options.clearStreamingId);
+  const prevMeta = curr.threads[threadId];
+  const nextThreads =
+    prevMeta && (options.activeMessageId !== undefined || options.updatedAt !== undefined)
+      ? {
+          ...curr.threads,
+          [threadId]: {
+            ...prevMeta,
+            activeMessageId: options.activeMessageId ?? prevMeta.activeMessageId,
+            updatedAt: options.updatedAt ?? prevMeta.updatedAt,
+          },
+        }
+      : curr.threads;
+
+  let nextActive = curr.activeThread;
+  if (
+    curr.activeThreadId === threadId &&
+    curr.activeThread?.id === threadId &&
+    (options.messages.length > 0 || options.activeMessageId !== undefined || options.updatedAt !== undefined)
+  ) {
+    let nextMessages = curr.activeThread.messages;
+    if (options.messages.length > 0) {
+      const mutableMessages: Record<string, ThreadMessage> = { ...curr.activeThread.messages };
+      for (const m of options.messages) {
+        mutableMessages[m.id] = m;
+      }
+      nextMessages = mutableMessages;
+    }
+    nextActive = {
+      ...curr.activeThread,
+      messages: nextMessages,
+      activeMessageId: options.activeMessageId ?? curr.activeThread.activeMessageId,
+      updatedAt: options.updatedAt ?? curr.activeThread.updatedAt,
+    };
+  }
+
+  if (nextStreaming === curr.streamingContent && nextThreads === curr.threads && nextActive === curr.activeThread) {
+    return curr;
+  }
+
+  return { ...curr, streamingContent: nextStreaming, threads: nextThreads, activeThread: nextActive };
+};
 
 const applyThreadHeaderToState = (
   s: AppRuntimeState,
@@ -270,28 +341,11 @@ export const ChatServiceLive = Layer.effect(
         );
 
         let lastCreatedMessageId: string | undefined;
+        let currentTurnMsg: ThreadMessage | undefined;
+        let currentTurnSavedContent = '';
+        let currentTurnSettled = false;
         let completed = false;
         let ownFiber: Fiber.Fiber<void, never> | undefined;
-
-        const updateActiveMessageInUI = (msg: ThreadMessage) => {
-          const s = store.getSnapshot();
-          if (s.activeThreadId !== threadId || s.activeThread?.id !== threadId) {
-            return Effect.void;
-          }
-
-          return store.update((curr) => {
-            if (curr.activeThreadId !== threadId || curr.activeThread?.id !== threadId) {
-              return curr;
-            }
-            return {
-              ...curr,
-              activeThread: {
-                ...curr.activeThread,
-                messages: { ...curr.activeThread.messages, [msg.id]: msg },
-              },
-            };
-          });
-        };
 
         const baseSystemPrompt = (() => {
           const synthesized = synthesizeSystemPrompt(settings, threadHeader as Thread);
@@ -355,6 +409,9 @@ export const ChatServiceLive = Layer.effect(
 
             lastCreatedMessageId = id;
             let currentAssistantMsg: ThreadMessage = assistantMessage;
+            currentTurnMsg = assistantMessage;
+            currentTurnSavedContent = '';
+            currentTurnSettled = false;
 
             yield* storage.applyMessageChanges(threadId, {
               headerPatch: { activeMessageId: id, updatedAt: turnStart },
@@ -374,10 +431,8 @@ export const ChatServiceLive = Layer.effect(
 
             let fullContent = '';
             let toolCallsAccumulator: ToolCall[] = [];
-            let lastSavedContent = '';
-            let lastUISaveContent = '';
-            let lastUITime = 0;
-            let lastSaveTime = 0;
+            let lastUITime = -UI_UPDATE_INTERVAL;
+            let lastSaveTime = performance.now();
 
             yield* Stream.runForEach(stream, (event) =>
               Effect.gen(function* () {
@@ -388,53 +443,48 @@ export const ChatServiceLive = Layer.effect(
 
                 fullContent += event.content;
                 currentAssistantMsg = { ...currentAssistantMsg, content: fullContent };
+                currentTurnMsg = currentAssistantMsg;
 
                 const now = performance.now();
                 const isVisible = typeof document !== 'undefined' ? document.visibilityState === 'visible' : true;
 
                 if (isVisible && now - lastUITime >= UI_UPDATE_INTERVAL) {
                   lastUITime = now;
-                  lastUISaveContent = fullContent;
-                  yield* updateActiveMessageInUI(currentAssistantMsg);
+                  const text = fullContent;
+                  yield* store.update((curr) =>
+                    curr.streamingContent[id] === text ? curr : { ...curr, streamingContent: { ...curr.streamingContent, [id]: text } },
+                  );
                 }
 
                 if (now - lastSaveTime >= STORAGE_SAVE_INTERVAL) {
                   lastSaveTime = now;
-                  lastSavedContent = fullContent;
+                  currentTurnSavedContent = fullContent;
                   yield* storage.saveMessages(threadId, [currentAssistantMsg]);
                 }
               }),
             );
 
-            if (fullContent !== lastUISaveContent) {
-              yield* updateActiveMessageInUI(currentAssistantMsg);
-            }
-
-            if (fullContent !== lastSavedContent) {
-              yield* storage.saveMessages(threadId, [currentAssistantMsg]);
-            }
-
             const cleanToolCalls = toolCallsAccumulator.filter(Boolean);
             const finishNow = Date.now();
 
             if (cleanToolCalls.length === 0) {
-              yield* store.update((curr) => {
-                const prevMeta = curr.threads[threadId];
-                if (!prevMeta) {
-                  return curr;
-                }
-                return {
-                  ...curr,
-                  threads: { ...curr.threads, [threadId]: { ...prevMeta, updatedAt: finishNow } },
-                  activeThread:
-                    curr.activeThreadId === threadId && curr.activeThread?.id === threadId
-                      ? { ...curr.activeThread, updatedAt: finishNow }
-                      : curr.activeThread,
-                };
+              currentTurnSettled = true;
+              yield* store.update((curr) =>
+                commitMessagesToState(curr, threadId, { messages: [currentAssistantMsg], updatedAt: finishNow, clearStreamingId: id }),
+              );
+              yield* storage.applyMessageChanges(threadId, {
+                headerPatch: { updatedAt: finishNow },
+                upsert: fullContent !== currentTurnSavedContent ? [currentAssistantMsg] : undefined,
               });
-              yield* storage.patchThread(threadId, { updatedAt: finishNow });
               break;
             }
+
+            yield* store.update((curr) => commitMessagesToState(curr, threadId, { messages: [currentAssistantMsg], clearStreamingId: id }));
+            if (fullContent !== currentTurnSavedContent) {
+              currentTurnSavedContent = fullContent;
+              yield* storage.saveMessages(threadId, [currentAssistantMsg]);
+            }
+            currentTurnSettled = true;
 
             currentAssistantMsg = { ...currentAssistantMsg, toolCalls: cleanToolCalls };
 
@@ -459,14 +509,15 @@ export const ChatServiceLive = Layer.effect(
             const failedRequests = toolRequests.filter((r) => 'parseError' in r);
 
             const toolResults = validRequests.length > 0 ? yield* tools.execute(validRequests, settings) : [];
-            const finalResults = [...toolResults, ...failedRequests.map((r) => ({ id: r.id, error: r.parseError }))];
+            const finalResults: ToolExecuteResponse = [...toolResults, ...failedRequests.map((r) => ({ id: r.id, error: r.parseError }))];
 
             const toolMessages: ThreadMessage[] = [];
             let prevMsg: ThreadMessage = currentAssistantMsg;
             let firstToolMsgId: string | undefined;
 
             for (const res of finalResults) {
-              const body = 'error' in res ? `Error: ${res.error}` : typeof res.result === 'string' ? res.result : JSON.stringify(res.result);
+              const body =
+                res.error !== undefined ? `Error: ${res.error}` : typeof res.result === 'string' ? res.result : (JSON.stringify(res.result) ?? '');
               const toolId = randomId();
               const toolMessage: ThreadMessage = {
                 id: toolId,
@@ -495,30 +546,13 @@ export const ChatServiceLive = Layer.effect(
             const turnEnd = Date.now();
             const messagesToPersist = [currentAssistantMsg, ...toolMessages];
 
-            yield* store.update((curr) => {
-              const prevMeta = curr.threads[threadId];
-              const nextThreads = prevMeta
-                ? { ...curr.threads, [threadId]: { ...prevMeta, activeMessageId: lastMsgId, updatedAt: turnEnd } }
-                : curr.threads;
-
-              let nextActive = curr.activeThread;
-              if (curr.activeThreadId === threadId && curr.activeThread?.id === threadId) {
-                const nextMessages = { ...curr.activeThread.messages };
-                for (const m of messagesToPersist) {
-                  nextMessages[m.id] = m;
-                }
-                nextActive = {
-                  ...curr.activeThread,
-                  messages: nextMessages,
-                  activeMessageId: lastMsgId,
-                  updatedAt: turnEnd,
-                };
-              }
-
-              return nextThreads === curr.threads && nextActive === curr.activeThread
-                ? curr
-                : { ...curr, threads: nextThreads, activeThread: nextActive };
-            });
+            yield* store.update((curr) =>
+              commitMessagesToState(curr, threadId, {
+                messages: messagesToPersist,
+                activeMessageId: lastMsgId,
+                updatedAt: turnEnd,
+              }),
+            );
 
             yield* storage.applyMessageChanges(threadId, {
               headerPatch: { activeMessageId: lastMsgId, updatedAt: turnEnd },
@@ -543,8 +577,9 @@ export const ChatServiceLive = Layer.effect(
                 const errId = lastCreatedMessageId;
                 const s = store.getSnapshot();
                 const existing = s.activeThread?.id === threadId ? s.activeThread.messages[errId] : undefined;
-                const errorMsg: ThreadMessage = existing
-                  ? { ...existing, content: errorContent, isError: true }
+                const base = existing ?? currentTurnMsg;
+                const errorMsg: ThreadMessage = base
+                  ? { ...base, content: errorContent, isError: true }
                   : {
                       id: errId,
                       role: 'assistant',
@@ -553,20 +588,40 @@ export const ChatServiceLive = Layer.effect(
                       isError: true,
                     };
 
-                if (existing) {
-                  yield* updateActiveMessageInUI(errorMsg);
-                }
-
+                currentTurnSettled = true;
+                yield* store.update((curr) => commitMessagesToState(curr, threadId, { messages: [errorMsg], clearStreamingId: errId }));
                 yield* storage.saveMessages(threadId, [errorMsg]).pipe(Effect.catch(() => Effect.void));
               }
 
               yield* store.notify('error', `Chat error: ${msg}`);
             }),
           ),
+          Effect.onInterrupt(() =>
+            Effect.gen(function* () {
+              if (currentTurnSettled || !currentTurnMsg) {
+                return;
+              }
+              const pending = currentTurnMsg;
+              currentTurnSettled = true;
+              yield* store.update((curr) => commitMessagesToState(curr, threadId, { messages: [pending], clearStreamingId: pending.id }));
+              if (pending.content !== currentTurnSavedContent) {
+                currentTurnSavedContent = pending.content;
+                yield* storage.saveMessages(threadId, [pending]).pipe(Effect.catch(() => Effect.void));
+              }
+            }),
+          ),
           Effect.ensuring(
             Effect.gen(function* () {
               if (ownFiber && fibers.get(threadId) === ownFiber) {
                 fibers.delete(threadId);
+              }
+
+              if (lastCreatedMessageId) {
+                const idToClear = lastCreatedMessageId;
+                yield* store.update((curr) => {
+                  const nextStreaming = withoutStreamingKey(curr.streamingContent, idToClear);
+                  return nextStreaming === curr.streamingContent ? curr : { ...curr, streamingContent: nextStreaming };
+                });
               }
 
               if (fibers.has(threadId)) {
@@ -731,8 +786,11 @@ export const ChatServiceLive = Layer.effect(
           const threadList: Thread[] = [];
 
           for (const [id, thread] of Object.entries(threads)) {
-            metadatas[id] = yield* Schema.decodeUnknownEffect(ThreadMetadata)(thread).pipe(Effect.orDie);
-            threadList.push(thread);
+            const decoded = yield* Schema.decodeUnknownEffect(Thread)(thread).pipe(
+              Effect.mapError((e) => new Error(`Invalid thread "${id}": ${formatError(e)}`)),
+            );
+            metadatas[decoded.id] = toThreadMetadata(decoded);
+            threadList.push(decoded);
           }
 
           if (threadList.length === 0) {
@@ -866,7 +924,8 @@ export const ChatServiceLive = Layer.effect(
 
         if (lastMessage?.role === 'assistant' && !lastMessage.isError) {
           yield* chat.deleteMessage(threadId, lastMessage.id);
-          const path = lastUserMessage ? getMessagePath(thread, lastUserMessage.id) : [];
+          const refreshed = yield* store.getThread(threadId);
+          const path = refreshed && lastUserMessage ? getMessagePath(refreshed, lastUserMessage.id) : [];
           if (path.length > 0) {
             yield* generate(threadId, path);
           } else {

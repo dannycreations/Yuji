@@ -43,7 +43,7 @@ export const createInitialThread = (settings: GlobalSetting, availableModels: re
     createdAt: now,
     updatedAt: now,
     general: {
-      model: getModelId(settings, availableModels),
+      model: getModelId(settings.model, settings.disabledModels, availableModels),
       overrideInstruction: false,
       overridePersonalisation: false,
     },
@@ -90,8 +90,9 @@ export const generateThreadTitle = (thread: Thread, message: ThreadMessage): str
   }
 
   // Remove potential markdown headers/styling from the start of the first line
-  const lines = content.split('\n', 1);
-  const cleanLine = lines[0]
+  const newlineIndex = content.indexOf('\n');
+  const firstLine = newlineIndex === -1 ? content : content.slice(0, newlineIndex);
+  const cleanLine = firstLine
     .replace(/^#+\s+/, '') // Remove h1-h6 prefixes
     .replace(/^>\s+/, '') // Remove blockquote prefix
     .replace(/^-\s+|^(\d+\.)\s+/, '') // Remove list prefixes
@@ -101,9 +102,11 @@ export const generateThreadTitle = (thread: Thread, message: ThreadMessage): str
   return truncate(cleanLine || content, 40);
 };
 
+const byUpdatedAtDesc = <T extends ThreadMetadata | Thread>(a: T, b: T): number => b.updatedAt - a.updatedAt;
+
 export const sortThreadsByDate = <T extends ThreadMetadata | Thread>(threads: T[]): T[] => {
   if (threads.length <= 1) return threads;
-  return [...threads].sort((a, b) => b.updatedAt - a.updatedAt);
+  return [...threads].sort(byUpdatedAtDesc);
 };
 
 export const getMessagePath = (thread: Thread, messageId: string): ReadonlyArray<ThreadMessage> => {
@@ -156,36 +159,60 @@ export const getDescendantIds = (messages: Record<string, ThreadMessage>, rootId
   return results;
 };
 
-export const getBlockVersions = (thread: Thread, messageId: string): string[] => {
+export const getSiblingsById = (thread: Thread, visibleMessages: ReadonlyArray<ThreadMessage>): Map<string, readonly string[]> => {
   const { messages } = thread;
-  const msg = messages[messageId];
-  if (!msg) {
-    return [];
-  }
-
+  const result = new Map<string, readonly string[]>();
   const byTimestampAsc = (a: string, b: string) => (messages[a]?.timestamp || 0) - (messages[b]?.timestamp || 0);
+  let rootsByRole: Map<ThreadMessage['role'], string[]> | undefined;
 
-  if (!msg.parentId) {
-    const roots: string[] = [];
-    for (const id in messages) {
-      if (!Object.hasOwn(messages, id)) {
-        continue;
+  for (let i = 0; i < visibleMessages.length; i++) {
+    const msg = visibleMessages[i];
+    if (!msg.parentId) {
+      if (!rootsByRole) {
+        rootsByRole = new Map();
+        for (const id in messages) {
+          if (!Object.hasOwn(messages, id)) {
+            continue;
+          }
+          const candidate = messages[id];
+          if (candidate.parentId) {
+            continue;
+          }
+          const list = rootsByRole.get(candidate.role);
+          if (list) {
+            list.push(id);
+          } else {
+            rootsByRole.set(candidate.role, [id]);
+          }
+        }
+        for (const list of rootsByRole.values()) {
+          if (list.length > 1) {
+            list.sort(byTimestampAsc);
+          }
+        }
       }
-      const candidate = messages[id];
-      if (!candidate.parentId && candidate.role === msg.role) {
-        roots.push(id);
+
+      const roots = rootsByRole.get(msg.role);
+      if (roots && roots.length > 1) {
+        result.set(msg.id, roots);
       }
+      continue;
     }
-    return roots.length <= 1 ? [messageId] : roots.sort(byTimestampAsc);
+
+    const parent = messages[msg.parentId];
+    const children = parent?.childrenIds;
+    if (!children || children.length <= 1) {
+      continue;
+    }
+
+    const siblings = children.filter((sid) => messages[sid]?.role === msg.role);
+    if (siblings.length > 1) {
+      siblings.sort(byTimestampAsc);
+      result.set(msg.id, siblings);
+    }
   }
 
-  const parent = messages[msg.parentId];
-  if (!parent) {
-    return [messageId];
-  }
-
-  const siblings = parent.childrenIds || [];
-  return siblings.filter((sid) => messages[sid]?.role === msg.role).sort(byTimestampAsc);
+  return result;
 };
 
 export const findVersionLeaf = (thread: Thread, versionId: string): string => {
@@ -206,7 +233,7 @@ export const findVersionLeaf = (thread: Thread, versionId: string): string => {
     }
 
     let bestChildId: string | undefined;
-    let maxTimestamp = -1;
+    let maxTimestamp = -Infinity;
 
     for (let i = 0; i < children.length; i++) {
       const childId = children[i];
@@ -254,7 +281,6 @@ export const branchThreadPath = (
 } => {
   const path = getMessagePath(sourceThread, messageId);
   const branchedMessages: Record<string, ThreadMessage> = {};
-  const parentChildren = new Map<string, string[]>();
   const idMap = new Map<string, string>();
 
   for (let i = 0; i < path.length; i++) {
@@ -263,18 +289,19 @@ export const branchThreadPath = (
     idMap.set(m.id, newMsgId);
 
     const newParentId = m.parentId ? idMap.get(m.parentId) : undefined;
-    const childrenIds: string[] = [];
-    parentChildren.set(newMsgId, childrenIds);
-
     branchedMessages[newMsgId] = {
       ...m,
       id: newMsgId,
       parentId: newParentId,
-      childrenIds,
+      childrenIds: [],
     };
 
     if (newParentId) {
-      parentChildren.get(newParentId)?.push(newMsgId);
+      const parent = branchedMessages[newParentId];
+      branchedMessages[newParentId] = {
+        ...parent,
+        childrenIds: parent.childrenIds ? [...parent.childrenIds, newMsgId] : [newMsgId],
+      };
     }
   }
 
@@ -318,8 +345,7 @@ export const getFlattenedThreads = (
       continue;
     }
 
-    const matchesQuery = !query || thread.title.toLowerCase().includes(query);
-    if (!matchesQuery) {
+    if (query && !thread.title.toLowerCase().includes(query)) {
       continue;
     }
 
@@ -329,23 +355,15 @@ export const getFlattenedThreads = (
     }
 
     const ts = thread.updatedAt;
-
     if (ts >= todayStart) {
       today.push(thread);
-      continue;
-    }
-
-    if (ts >= yesterdayStart) {
+    } else if (ts >= yesterdayStart) {
       yesterday.push(thread);
-      continue;
-    }
-
-    if (ts >= last7DaysStart) {
+    } else if (ts >= last7DaysStart) {
       last7Days.push(thread);
-      continue;
+    } else {
+      last30Days.push(thread);
     }
-
-    last30Days.push(thread);
   }
 
   const result: FlattenedThreadItem[] = [];
@@ -359,6 +377,10 @@ export const getFlattenedThreads = (
   ] as const) {
     if (group.length === 0) {
       continue;
+    }
+
+    if (group.length > 1) {
+      group.sort(byUpdatedAtDesc);
     }
 
     result.push({ type: 'label', label });

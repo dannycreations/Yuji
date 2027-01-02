@@ -1,5 +1,5 @@
-import { Effect, FileSystem, Schema, Scope } from 'effect';
-import { ChildProcessSpawner } from 'effect/process';
+import { Effect, FileSystem, Schema, Scope, Stream } from 'effect';
+import { ChildProcess, ChildProcessSpawner } from 'effect/process';
 
 import type { ToolDefinition } from '@yuji/client/app/Schema';
 
@@ -7,6 +7,7 @@ type ToolServices = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpaw
 
 interface ToolImplementation {
   readonly name: string;
+  readonly readOnly: boolean;
   readonly definition: ToolDefinition;
   readonly execute: (args: unknown) => Effect.Effect<unknown, unknown, ToolServices>;
 }
@@ -16,10 +17,12 @@ export const defineTool = <A>(
   description: string,
   schema: Schema.ConstraintDecoder<A>,
   execute: (args: A) => Effect.Effect<unknown, unknown, Scope.Scope | ToolServices>,
+  options?: { readonly readOnly?: boolean },
 ): ToolImplementation => {
   const parameters = Schema.toJsonSchemaDocument(schema);
   return {
     name,
+    readOnly: options?.readOnly ?? false,
     definition: {
       type: 'function',
       function: {
@@ -35,6 +38,16 @@ export const defineTool = <A>(
       }),
   };
 };
+
+export const collectProcessOutput = (command: ChildProcess.Command) =>
+  Effect.gen(function* () {
+    const child = yield* command;
+    const [stdout, stderr, exitCode] = yield* Effect.all(
+      [Stream.mkString(Stream.decodeText(child.stdout)), Stream.mkString(Stream.decodeText(child.stderr)), child.exitCode],
+      { concurrency: 'unbounded' },
+    );
+    return { stdout, stderr, exitCode };
+  });
 
 interface FileProcessingError {
   readonly path: string;

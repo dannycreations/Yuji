@@ -14,8 +14,9 @@ import type {
   NotificationType,
   Thread,
   ThreadHeader,
-  ThreadMetadata,
+  ThreadMessage,
 } from '@yuji/client/app/Schema';
+import type { ThreadCursor } from '@yuji/client/services/StorageService';
 
 export interface StoreService {
   readonly getSnapshot: () => AppRuntimeState;
@@ -42,7 +43,6 @@ export interface StoreService {
 export const StoreService = Context.Service<StoreService>('@services/StoreService');
 
 const MAX_NOTIFICATIONS = 5;
-const MAX_MEM_THREADS = 100;
 const THREAD_PAGE_SIZE = 30;
 
 const createNotification = (
@@ -81,10 +81,26 @@ const toAppStoreState = (s: AppRuntimeState): AppStoreState => ({
   backgroundThreadIds: s.backgroundThreadIds,
 });
 
+const withStreamingContent = (thread: Thread, streamingContent: AppRuntimeState['streamingContent']): Thread => {
+  let messages: Record<string, ThreadMessage> | undefined;
+  for (const messageId in streamingContent) {
+    if (!Object.hasOwn(streamingContent, messageId)) {
+      continue;
+    }
+    const existing = thread.messages[messageId];
+    if (existing && existing.content !== streamingContent[messageId]) {
+      messages ??= { ...thread.messages };
+      messages[messageId] = { ...existing, content: streamingContent[messageId] };
+    }
+  }
+  return messages ? { ...thread, messages } : thread;
+};
+
 const INITIAL_STATE: AppRuntimeState = {
   threads: {},
   activeThreadId: null,
   activeThread: null,
+  streamingContent: {},
   settings: DEFAULT_SETTINGS,
   availableModels: [],
   availableTools: [],
@@ -127,20 +143,21 @@ export const StoreServiceLive = Layer.effect(
         yield* Effect.logError('Database initialization failed:', err);
         return {
           state: { ...INITIAL_STATE, initializationError: err },
-          oldestCursor: null as number | null,
+          oldestCursor: null as ThreadCursor | null,
           hasMoreThreads: false,
         };
       }
 
       const { metadata, threadHeaders } = result.success;
-      const oldestCursor = threadHeaders.length > 0 ? threadHeaders[threadHeaders.length - 1].updatedAt : null;
+      const lastHeader = threadHeaders.length > 0 ? threadHeaders[threadHeaders.length - 1] : undefined;
+      const oldestCursor: ThreadCursor | null = lastHeader ? [lastHeader.updatedAt, lastHeader.id] : null;
       const hasMoreThreads = threadHeaders.length >= THREAD_PAGE_SIZE;
+      const threads = Object.fromEntries(threadHeaders.map((h) => [h.id, withValidMode(h)]));
 
       if (!metadata) {
-        return { state: INITIAL_STATE, oldestCursor, hasMoreThreads };
+        return { state: { ...INITIAL_STATE, threads }, oldestCursor, hasMoreThreads };
       }
 
-      const threads = Object.fromEntries(threadHeaders.map((h) => [h.id, withValidMode(h)]));
       const { activeThreadId, settings } = metadata;
       const baseSettings = withValidMode({ ...DEFAULT_SETTINGS, ...settings });
 
@@ -161,7 +178,7 @@ export const StoreServiceLive = Layer.effect(
 
     const loaded = yield* loadState;
     let currentState: AppRuntimeState = loaded.state;
-    let oldestCursor: number | null = loaded.oldestCursor;
+    let oldestCursor: ThreadCursor | null = loaded.oldestCursor;
     let hasMoreThreads = loaded.hasMoreThreads;
     let isLoadingMore = false;
 
@@ -233,13 +250,13 @@ export const StoreServiceLive = Layer.effect(
       getThread: (id) =>
         Effect.gen(function* () {
           if (currentState.activeThreadId === id && currentState.activeThread?.id === id) {
-            return currentState.activeThread;
+            return withStreamingContent(currentState.activeThread, currentState.streamingContent);
           }
           const thread = yield* storage.getThread(id);
           if (thread && currentState.activeThreadId === id) {
             yield* update((s) => (s.activeThreadId === id ? { ...s, activeThread: thread } : s));
           }
-          return thread;
+          return thread ? withStreamingContent(thread, currentState.streamingContent) : null;
         }),
       getThreads: (ids) =>
         Effect.gen(function* () {
@@ -253,7 +270,7 @@ export const StoreServiceLive = Layer.effect(
 
           for (const id of ids) {
             if (active?.id === id) {
-              result[id] = active;
+              result[id] = withStreamingContent(active, currentState.streamingContent);
             } else {
               missingIds.push(id);
             }
@@ -263,7 +280,7 @@ export const StoreServiceLive = Layer.effect(
             const loadedThreads = yield* storage.getThreads(missingIds);
             for (const id in loadedThreads) {
               if (Object.hasOwn(loadedThreads, id)) {
-                result[id] = loadedThreads[id];
+                result[id] = withStreamingContent(loadedThreads[id], currentState.streamingContent);
               }
             }
           }
@@ -410,7 +427,8 @@ export const StoreServiceLive = Layer.effect(
             return;
           }
 
-          oldestCursor = more[more.length - 1].updatedAt;
+          const lastHeader = more[more.length - 1];
+          oldestCursor = [lastHeader.updatedAt, lastHeader.id];
           if (more.length < THREAD_PAGE_SIZE) {
             hasMoreThreads = false;
           }
@@ -420,42 +438,7 @@ export const StoreServiceLive = Layer.effect(
             for (const t of more) {
               next[t.id] = withValidMode(t);
             }
-
-            const list = Object.values(next);
-            if (list.length <= MAX_MEM_THREADS) {
-              return { ...s, threads: next };
-            }
-
-            const res: Record<string, ThreadMetadata> = {};
-            let count = 0;
-
-            for (const id of s.pinnedThreadIds) {
-              const t = next[id];
-              if (t && !res[id]) {
-                res[id] = t;
-                count++;
-              }
-            }
-
-            const activeId = s.activeThreadId;
-            if (activeId && next[activeId] && !res[activeId]) {
-              res[activeId] = next[activeId];
-              count++;
-            }
-
-            list.sort((a, b) => b.updatedAt - a.updatedAt);
-
-            for (const t of list) {
-              if (count >= MAX_MEM_THREADS) {
-                break;
-              }
-              if (!res[t.id]) {
-                res[t.id] = t;
-                count++;
-              }
-            }
-
-            return { ...s, threads: res };
+            return { ...s, threads: next };
           });
         }),
       searchThreads: (query) =>

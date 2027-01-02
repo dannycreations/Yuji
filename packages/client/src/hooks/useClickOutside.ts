@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 
 import type { RefObject } from 'react';
 
@@ -8,6 +8,9 @@ export const useClickOutside = <T extends HTMLElement = HTMLElement>(
   ignoreRef?: RefObject<HTMLElement | null>,
   enabled: boolean = true,
 ) => {
+  const handlerRef = useRef(handler);
+  handlerRef.current = handler;
+
   useEffect(() => {
     if (!enabled) return;
 
@@ -19,7 +22,7 @@ export const useClickOutside = <T extends HTMLElement = HTMLElement>(
       if (ignoreRef?.current?.contains(target)) return;
 
       if (!(target instanceof Element)) {
-        handler(event);
+        handlerRef.current(event);
         return;
       }
 
@@ -42,7 +45,7 @@ export const useClickOutside = <T extends HTMLElement = HTMLElement>(
         return;
       }
 
-      handler(event);
+      handlerRef.current(event);
     };
 
     document.addEventListener('mousedown', listener);
@@ -51,5 +54,5 @@ export const useClickOutside = <T extends HTMLElement = HTMLElement>(
       document.removeEventListener('mousedown', listener);
       document.removeEventListener('touchstart', listener);
     };
-  }, [ref, handler, ignoreRef, enabled]);
+  }, [ref, ignoreRef, enabled]);
 };

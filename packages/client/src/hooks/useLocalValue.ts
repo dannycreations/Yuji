@@ -7,41 +7,62 @@ export const useLocalValue = <T extends HTMLInputElement | HTMLTextAreaElement>(
   onChange?: (e: ChangeEvent<T>) => void,
   debounceMs: number = 300,
 ) => {
+  const isDebounced = debounceMs > 0;
   const [localValue, setLocalValue] = useState(value ?? '');
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onChangeRef = useRef(onChange);
+  const lastEmittedRef = useRef(value ?? '');
+  onChangeRef.current = onChange;
 
   useEffect(() => {
+    if (!isDebounced) {
+      lastEmittedRef.current = value ?? '';
+      return;
+    }
+
+    const nextValue = value ?? '';
+    // Ignore echoed values from our own debounced emission so rapid typing
+    // after a flush is never overwritten.
+    if (nextValue === lastEmittedRef.current) {
+      return;
+    }
+
     if (timeoutRef.current) {
       clearTimeout(timeoutRef.current);
       timeoutRef.current = null;
     }
-    setLocalValue(value ?? '');
-  }, [value]);
+    lastEmittedRef.current = nextValue;
+    setLocalValue(nextValue);
+  }, [value, isDebounced]);
 
   const handleChange = (e: ChangeEvent<T>) => {
+    if (!isDebounced) {
+      onChangeRef.current?.(e);
+      return;
+    }
+
     const newValue = e.target.value;
     setLocalValue(newValue);
 
-    if (debounceMs > 0) {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-
-      // The input is controlled, so the live event would report the newest
-      // value by the time the debounce fires. Pin the value at keystroke time.
-      const eventAtKeystroke = { ...e, target: { ...e.target, value: newValue } } as unknown as ChangeEvent<T>;
-      timeoutRef.current = setTimeout(() => {
-        timeoutRef.current = null;
-        onChange?.(eventAtKeystroke);
-      }, debounceMs);
-    } else {
-      onChange?.(e);
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
     }
+
+    const eventAtKeystroke = { target: { value: newValue }, currentTarget: { value: newValue } } as ChangeEvent<T>;
+    timeoutRef.current = setTimeout(() => {
+      timeoutRef.current = null;
+      lastEmittedRef.current = newValue;
+      onChangeRef.current?.(eventAtKeystroke);
+    }, debounceMs);
   };
 
   useEffect(() => {
     return () => {
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+      }
     };
   }, []);
 
-  return [localValue, handleChange] as const;
+  return [isDebounced ? localValue : (value ?? ''), handleChange] as const;
 };

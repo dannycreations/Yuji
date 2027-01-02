@@ -11,7 +11,9 @@ import { toTitleCase } from '@yuji/client/utilities/CommonUtil';
 
 import type { LucideIcon } from 'lucide-react';
 import type { ChangeEvent, ComponentProps, FC, ReactNode, RefObject } from 'react';
-import type { Mode } from '@yuji/client/app/Schema';
+import type { Mode, Model } from '@yuji/client/app/Schema';
+
+const EMPTY_MODELS: readonly Model[] = [];
 
 interface PickerItemProps {
   readonly title: ReactNode;
@@ -49,7 +51,7 @@ export const PickerItem: FC<PickerItemProps> = ({
         <div className="flex items-center gap-2">
           <span className={cn('model-picker-item-title block truncate', !isEnabled && 'text-text-tertiary')}>{title}</span>
         </div>
-        {description && <div className="model-picker-item-description truncate">{description}</div>}
+        {description && <div className="model-picker-item-id truncate">{description}</div>}
       </div>
       <div className="flex items-center gap-1 flex-shrink-0">{rightContent}</div>
     </Component>
@@ -109,7 +111,10 @@ export const ModelPicker: FC<ModelPickerProps> = ({ isOpen, triggerRef, currentM
 
   const [search, setSearch] = useState('');
 
-  const filtered = useMemo(() => getFilteredModels(availableModels, disabledModels, search), [availableModels, disabledModels, search]);
+  const filtered = useMemo(
+    () => (isOpen ? getFilteredModels(availableModels, disabledModels, search) : EMPTY_MODELS),
+    [isOpen, availableModels, disabledModels, search],
+  );
 
   return (
     <Dropdown isOpen={isOpen} onClose={onClose} triggerRef={triggerRef} className={className || 'model-picker-dropdown'} ignoreRef={ignoreRef}>

@@ -1,7 +1,7 @@
-import { Effect, Schema, Stream } from 'effect';
+import { Effect, Schema } from 'effect';
 import { ChildProcess } from 'effect/process';
 
-import { defineTool } from '@yuji/server/helpers/ToolHelper';
+import { collectProcessOutput, defineTool } from '@yuji/server/helpers/ToolHelper';
 
 const SearchFileSchema = Schema.Struct({
   path: Schema.String.annotate({ description: 'The root directory path for the recursive search operation.' }),
@@ -16,18 +16,15 @@ export const SearchFile = defineTool(
   ({ path, glob, regex }) =>
     Effect.gen(function* () {
       // rg --column --line-number --no-heading --color never --glob 'pattern' 'regex' 'path'
-      const stdout = yield* ChildProcess.make('rg', [
-        '--column',
-        '--line-number',
-        '--no-heading',
-        '--color',
-        'never',
-        '--glob',
-        glob,
-        regex,
-        path,
-      ]).pipe(Effect.flatMap((child) => Stream.runCollect(Stream.decodeText(child.stdout))));
+      const { stdout, stderr, exitCode } = yield* collectProcessOutput(
+        ChildProcess.make('rg', ['--column', '--line-number', '--no-heading', '--color', 'never', '--glob', glob, regex, path]),
+      );
 
-      return { path, results: stdout.join('') };
+      if (exitCode > 1) {
+        return { path, error: stderr.trim() || `rg exited with code ${exitCode}` };
+      }
+
+      return { path, results: stdout };
     }).pipe(Effect.catch((error) => Effect.succeed({ path, error: String(error) }))),
+  { readOnly: true },
 );

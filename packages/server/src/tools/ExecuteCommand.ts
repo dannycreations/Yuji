@@ -1,7 +1,7 @@
-import { Effect, Schema, Stream } from 'effect';
+import { Effect, Schema } from 'effect';
 import { ChildProcess } from 'effect/process';
 
-import { defineTool } from '@yuji/server/helpers/ToolHelper';
+import { collectProcessOutput, defineTool } from '@yuji/server/helpers/ToolHelper';
 
 const ExecuteCommandSchema = Schema.Struct({
   command: Schema.String.annotate({
@@ -20,9 +20,10 @@ export const ExecuteCommand = defineTool(
     Effect.gen(function* () {
       const shell = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
       const flag = process.platform === 'win32' ? '/c' : '-c';
-      const output = yield* ChildProcess.make(shell, [flag, command], { cwd }).pipe(
-        Effect.flatMap((child) => Stream.runCollect(Stream.decodeText(child.stdout))),
-      );
-      return output.join('');
+      const { stdout, stderr, exitCode } = yield* collectProcessOutput(ChildProcess.make(shell, [flag, command], { cwd }));
+      if (exitCode !== 0) {
+        return { error: stderr.trim() || stdout.trim() || `Command exited with code ${exitCode}` };
+      }
+      return stdout;
     }).pipe(Effect.catch((error) => Effect.succeed({ error: String(error) }))),
 );

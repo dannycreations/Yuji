@@ -21,7 +21,7 @@ export const WriteFile = defineTool(
       return yield* forEachFile(files, ({ path, content }) =>
         Effect.gen(function* () {
           yield* fs.writeFileString(path, content);
-          return { path, status: 'success' };
+          return { path, status: 'success' as const };
         }),
       );
     }),

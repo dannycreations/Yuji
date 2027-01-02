@@ -10,7 +10,6 @@ import { EXTERNAL_TOOL_LIST, TOOL_LIST } from '@yuji/server/tools/index';
 import type { ToolExecuteResponse } from '@yuji/client/app/Schema';
 
 const TOOL_DEFINITIONS = Object.values(EXTERNAL_TOOL_LIST).map((t) => t.definition);
-const READ_ONLY_TOOL_NAMES = new Set(['read_file', 'list_file', 'search_file', 'system_info']);
 
 const ToolsRoute = HttpRouter.add('GET', '/tools', HttpServerResponse.json(TOOL_DEFINITIONS));
 
@@ -19,7 +18,7 @@ const ExecuteToolsRoute = HttpRouter.add(
   '/tools/execute',
   Effect.gen(function* () {
     const calls = yield* HttpServerRequest.schemaBodyJson(ToolExecuteRequest);
-    const isReadOnlyBatch = calls.every((item) => READ_ONLY_TOOL_NAMES.has(item.name));
+    const isReadOnlyBatch = calls.every((item) => !Object.hasOwn(TOOL_LIST, item.name) || TOOL_LIST[item.name].readOnly);
 
     const results = yield* Effect.forEach(
       calls,

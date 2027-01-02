@@ -30,4 +30,5 @@ export const ReadFile = defineTool(
         ),
       );
     }),
+  { readOnly: true },
 );

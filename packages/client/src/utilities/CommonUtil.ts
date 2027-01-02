@@ -56,7 +56,11 @@ export const formatError = (err: unknown): string => {
   const msg = (err as { readonly message?: string } | null | undefined)?.message;
   if (msg) return msg;
 
-  return JSON.stringify(err) ?? String(err);
+  try {
+    return JSON.stringify(err) ?? String(err);
+  } catch {
+    return String(err);
+  }
 };
 
 export const downloadFile = (content: string, filename: string, type = 'text/plain') => {

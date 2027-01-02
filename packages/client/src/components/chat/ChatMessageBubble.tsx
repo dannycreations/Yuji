@@ -21,7 +21,7 @@ import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 
 import { SEARCH_INSTRUCTION } from '@yuji/client/app/Constant';
-import { ChatMessageBlock } from '@yuji/client/components/chat/ChatMessageBlock';
+import { ChatMessageBlock, StreamingContext } from '@yuji/client/components/chat/ChatMessageBlock';
 import { AttachmentGrid } from '@yuji/client/components/shared/AttachmentGrid';
 import { Dropdown, DropdownItem } from '@yuji/client/components/shared/Dropdown';
 import { ButtonInput, TextareaInput } from '@yuji/client/components/shared/InputArea';
@@ -40,10 +40,11 @@ const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex];
 const EMPTY_ATTACHMENTS: readonly Attachment[] = [];
 const EMPTY_SIBLINGS: readonly string[] = [];
+const LANGUAGE_RE = /language-([^\s]+)/;
 
 const sharedMarkdownComponents: Components = {
   code({ node, className, children, ...props }) {
-    const match = /language-(\w+)/.exec(className || '');
+    const match = LANGUAGE_RE.exec(className || '');
     const rawContent = String(children);
     const value = rawContent.replace(/\n$/, '');
 
@@ -174,16 +175,16 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
 
   const [copied, setCopy] = useCopy();
   const [isEditing, setIsEditing] = useState(false);
-  const smoothedContent = useSmoothTyping(message.content, !!isThinking);
+  const streamingText = useStore((s) => (isThinking ? s.streamingContent[message.id] : undefined));
+  const content = streamingText ?? message.content;
+  const smoothedContent = useSmoothTyping(content, !!isThinking);
 
   const [isRegenerateDropdownOpen, setIsRegenerateDropdownOpen] = useState(false);
   const [customInstruction, setCustomInstruction] = useState('');
   const regenerateTriggerRef = useRef<HTMLButtonElement>(null);
 
   const onBranch = useChatAction((c, tid: string, mid: string) => c.branchChat(tid, mid));
-  const onSwitch = useChatAction((c, _tid: string, mid: string) =>
-    c.updateActiveThread((t) => ({ ...t, activeMessageId: findVersionLeaf(t, mid) }), true),
-  );
+  const onSwitch = useChatAction((c, mid: string) => c.updateActiveThread((t) => ({ ...t, activeMessageId: findVersionLeaf(t, mid) }), true));
   const onDeleteMessage = useChatAction((c, tid: string, mid: string) => c.deleteMessage(tid, mid));
   const onRegenerate = useChatAction((c, tid: string, mid: string, options?: { instruction?: string }) => c.regenerateMessage(tid, mid, options));
   const onEditMessage = useChatAction(
@@ -195,6 +196,13 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
     onRegenerate(threadId, message.id, options);
     setIsRegenerateDropdownOpen(false);
     setCustomInstruction('');
+  };
+
+  const trimmedInstruction = customInstruction.trim();
+  const submitCustomInstruction = () => {
+    if (trimmedInstruction) {
+      regenerate({ instruction: trimmedInstruction });
+    }
   };
 
   const siblingsList = siblings ?? EMPTY_SIBLINGS;
@@ -229,14 +237,16 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
               />
             ) : (
               <div className={`message-bubble-${variant}`}>
-                {isThinking && !message.content ? (
+                {isThinking && !content ? (
                   <div className="message-thinking-container">
                     <div className="message-thinking-dot" />
                     <div className="message-thinking-dot message-thinking-dot-delay-1" />
                     <div className="message-thinking-dot message-thinking-dot-delay-2" />
                   </div>
                 ) : (
-                  <Markdown content={smoothedContent} />
+                  <StreamingContext.Provider value={!!isThinking}>
+                    <Markdown content={smoothedContent} />
+                  </StreamingContext.Provider>
                 )}
               </div>
             )}
@@ -247,7 +257,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
               <div className="message-actions">
                 {siblingsList.length > 1 && (
                   <div className="message-branch-navigation">
-                    <ButtonInput disabled={currentIndex === 0} onClick={() => onSwitch(threadId, siblingsList[currentIndex - 1])} title="Previous">
+                    <ButtonInput disabled={currentIndex === 0} onClick={() => onSwitch(siblingsList[currentIndex - 1])} title="Previous">
                       <ChevronLeft size={16} />
                     </ButtonInput>
                     <div className="message-branch-indicator">
@@ -257,7 +267,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
                     </div>
                     <ButtonInput
                       disabled={currentIndex === siblingsList.length - 1}
-                      onClick={() => onSwitch(threadId, siblingsList[currentIndex + 1])}
+                      onClick={() => onSwitch(siblingsList[currentIndex + 1])}
                       title="Next"
                     >
                       <ChevronRight size={16} />
@@ -270,7 +280,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
                 </ButtonInput>
 
                 <div className="relative">
-                  <ButtonInput ref={regenerateTriggerRef} onClick={() => setIsRegenerateDropdownOpen(true)} title="Regenerate">
+                  <ButtonInput ref={regenerateTriggerRef} onClick={() => setIsRegenerateDropdownOpen((open) => !open)} title="Regenerate">
                     <RefreshCw size={16} />
                   </ButtonInput>
 
@@ -281,6 +291,7 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
                       setCustomInstruction('');
                     }}
                     triggerRef={regenerateTriggerRef}
+                    ignoreRef={regenerateTriggerRef}
                     className="w-55 p-0"
                   >
                     <div className="p-2 border-b border-separator/50">
@@ -292,22 +303,15 @@ export const ChatMessageBubble: FC<ChatMessageBubbleProps> = memo(({ message, th
                           value={customInstruction}
                           onChange={(e) => setCustomInstruction(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && customInstruction.trim()) {
-                              regenerate({ instruction: customInstruction.trim() });
+                            if (e.key === 'Enter') {
+                              submitCustomInstruction();
                             }
                           }}
                           autoFocus
                         />
                         <button
-                          className={cn(
-                            'regenerate-submit-btn',
-                            customInstruction.trim() ? 'bg-primary text-background' : 'text-text-tertiary opacity-50',
-                          )}
-                          onClick={() => {
-                            if (customInstruction.trim()) {
-                              regenerate({ instruction: customInstruction.trim() });
-                            }
-                          }}
+                          className={cn('regenerate-submit-btn', trimmedInstruction ? 'bg-primary text-background' : 'text-text-tertiary opacity-50')}
+                          onClick={submitCustomInstruction}
                         >
                           <ArrowUp size={14} />
                         </button>

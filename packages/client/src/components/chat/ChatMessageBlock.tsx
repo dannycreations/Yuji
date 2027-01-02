@@ -1,7 +1,7 @@
 import { cn } from 'cn';
 import { Check, ChevronDown, ChevronUp, Copy, Download, Maximize } from 'lucide-react';
 import mermaid from 'mermaid-compact';
-import { memo, useCallback, useEffect, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useState } from 'react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism';
 
@@ -12,6 +12,8 @@ import { useStore } from '@yuji/client/hooks/useStore';
 import { downloadFile, randomId } from '@yuji/client/utilities/CommonUtil';
 
 import type { CSSProperties, FC } from 'react';
+
+export const StreamingContext = createContext(false);
 
 const SYNTAX_CUSTOM_STYLE: CSSProperties = {
   margin: 0,
@@ -100,24 +102,31 @@ const CodeBlock: FC<CodeBlockProps> = memo(({ language, value }) => {
 
 const mermaidCache = new Map<string, string>();
 const MAX_CACHED_DIAGRAMS = 100;
+const MERMAID_STREAM_DEBOUNCE_MS = 300;
 let initializedMermaidTheme: 'dark' | 'light' | null = null;
 
 const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
   const theme = useStore((s) => s.settings.theme);
+  const isStreaming = useContext(StreamingContext);
   const cacheKey = `${theme}-${code}`;
   const [svg, setSvg] = useState<string>(() => mermaidCache.get(cacheKey) || '');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     const cached = mermaidCache.get(cacheKey);
     if (cached) {
+      // Refresh insertion order for LRU eviction.
+      mermaidCache.delete(cacheKey);
+      mermaidCache.set(cacheKey, cached);
       setSvg(cached);
-      setError(null);
+      setError(false);
       return;
     }
 
     let isMounted = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const render = async () => {
       try {
         if (initializedMermaidTheme !== theme) {
@@ -141,23 +150,32 @@ const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
 
         mermaidCache.set(cacheKey, renderedSvg);
         setSvg(renderedSvg);
-        setError(null);
+        setError(false);
       } catch (err) {
         if (!isMounted) {
           return;
         }
 
-        console.error('Mermaid render error:', err);
-        setError('render_failed');
+        if (!isStreaming) {
+          console.error('Mermaid render error:', err);
+        }
+        setError(true);
       }
     };
 
-    render();
+    if (isStreaming) {
+      timer = setTimeout(render, MERMAID_STREAM_DEBOUNCE_MS);
+    } else {
+      render();
+    }
 
     return () => {
       isMounted = false;
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
     };
-  }, [code, theme, cacheKey]);
+  }, [code, theme, cacheKey, isStreaming]);
 
   const handleFullscreen = useCallback(() => setIsFullscreen(true), []);
   const handleCloseFullscreen = useCallback(() => setIsFullscreen(false), []);
@@ -166,7 +184,9 @@ const MermaidBlock: FC<{ code: string }> = memo(({ code }) => {
     <>
       <BaseMessageBlock label="diagram" value={code} onFullscreen={svg ? handleFullscreen : undefined}>
         {error ? (
-          <pre className="code-error">{code}</pre>
+          <pre className={isStreaming ? 'p-3 text-xs font-mono text-text-secondary overflow-x-auto' : 'code-error'}>{code}</pre>
+        ) : !svg && isStreaming ? (
+          <pre className="p-3 text-xs font-mono text-text-secondary overflow-x-auto">{code}</pre>
         ) : (
           <div className={cn('mermaid-container', !svg && 'opacity-0')} dangerouslySetInnerHTML={{ __html: svg }} />
         )}

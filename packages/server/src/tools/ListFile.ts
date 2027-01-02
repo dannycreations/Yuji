@@ -26,4 +26,5 @@ export const ListFile = defineTool(
         ),
       );
     }),
+  { readOnly: true },
 );

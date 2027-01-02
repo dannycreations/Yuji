@@ -47,6 +47,9 @@ import type {
   ToolDefinition,
 } from '@yuji/client/app/Schema';
 
+const toggleListItem = (list: readonly string[], item: string): string[] =>
+  list.includes(item) ? list.filter((entry) => entry !== item) : [...list, item];
+
 interface DiscoverySectionProps<T> {
   readonly items: readonly T[];
   readonly emptyIcon: LucideIcon;
@@ -262,16 +265,12 @@ export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly
     'Failed to fetch models',
   );
 
+  const disabledSet = useMemo(() => new Set(settings.disabledModels), [settings.disabledModels]);
+
   const filterItems = useCallback(
     (items: readonly Model[], search: string) => getFilteredModels(items, settings.disabledModels, search, { includeDisabled: true }),
     [settings.disabledModels],
   );
-
-  const toggleModel = (modelId: string) => {
-    const isDisabled = settings.disabledModels.includes(modelId);
-    const newDisabledModels = isDisabled ? settings.disabledModels.filter((id) => id !== modelId) : [...settings.disabledModels, modelId];
-    onChange({ disabledModels: newDisabledModels });
-  };
 
   return (
     <DiscoverySection
@@ -285,7 +284,7 @@ export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly
       onRefresh={handleRefreshModels}
       filterItems={filterItems}
       renderRow={(model) => {
-        const isEnabled = !settings.disabledModels.includes(model.id);
+        const isEnabled = !disabledSet.has(model.id);
         return (
           <div key={model.id} className={cn('settings-history-row', !isEnabled && 'opacity-60')}>
             <PickerItem
@@ -295,7 +294,9 @@ export const ModelsSection: FC<SettingSectionProps & { availableModels: readonly
               iconColor={model.color}
               isEnabled={isEnabled}
               className="flex-1 p-1 cursor-default border-none! bg-transparent!"
-              rightContent={<SwitchInput checked={isEnabled} onChange={() => toggleModel(model.id)} />}
+              rightContent={
+                <SwitchInput checked={isEnabled} onChange={() => onChange({ disabledModels: toggleListItem(settings.disabledModels, model.id) })} />
+              }
             />
           </div>
         );
@@ -318,17 +319,13 @@ export const ToolsSection: FC<SettingSectionProps & { availableTools: readonly T
     'Failed to fetch tools',
   );
 
+  const disabledSet = useMemo(() => new Set(settings.disabledTools), [settings.disabledTools]);
+
   const filterItems = useCallback((items: readonly ToolDefinition[], search: string) => {
     const query = search.trim().toLowerCase();
     if (!query) return [...items];
     return items.filter((t) => t.function.name.toLowerCase().includes(query) || t.function.description.toLowerCase().includes(query));
   }, []);
-
-  const toggleTool = (toolName: string) => {
-    const isDisabled = settings.disabledTools.includes(toolName);
-    const newDisabledTools = isDisabled ? settings.disabledTools.filter((name) => name !== toolName) : [...settings.disabledTools, toolName];
-    onChange({ disabledTools: newDisabledTools });
-  };
 
   return (
     <DiscoverySection
@@ -342,7 +339,7 @@ export const ToolsSection: FC<SettingSectionProps & { availableTools: readonly T
       onRefresh={handleRefreshTools}
       filterItems={filterItems}
       renderRow={(tool) => {
-        const isEnabled = !settings.disabledTools.includes(tool.function.name);
+        const isEnabled = !disabledSet.has(tool.function.name);
         return (
           <div key={tool.function.name} className={cn('settings-history-row', !isEnabled && 'opacity-60')}>
             <PickerItem
@@ -351,7 +348,12 @@ export const ToolsSection: FC<SettingSectionProps & { availableTools: readonly T
               icon={Wrench}
               isEnabled={isEnabled}
               className="flex-1 p-1 cursor-default border-none! bg-transparent!"
-              rightContent={<SwitchInput checked={isEnabled} onChange={() => toggleTool(tool.function.name)} />}
+              rightContent={
+                <SwitchInput
+                  checked={isEnabled}
+                  onChange={() => onChange({ disabledTools: toggleListItem(settings.disabledTools, tool.function.name) })}
+                />
+              }
             />
           </div>
         );
@@ -524,7 +526,7 @@ const useDeleteSelectedThreads = (title: string, getConfirmMessage: (count: numb
       confirmLabel: 'Delete',
       variant: 'danger',
       onConfirm: () => {
-        onDeleteThreads(new Set(selectedIds));
+        onDeleteThreads(selectedIds);
         resetSelection();
       },
     });
@@ -718,8 +720,7 @@ interface InstructionSectionProps {
 }
 
 export const InstructionSection: FC<InstructionSectionProps> = ({ instruction, onChange, footer }) => (
-  <div className="space-y-2">
-    <label className="settings-label">System Instruction</label>
+  <SettingField label="System Instruction">
     <TextareaInput
       value={instruction.systemPrompt || ''}
       onChange={(e) => onChange({ systemPrompt: e.target.value })}
@@ -728,7 +729,7 @@ export const InstructionSection: FC<InstructionSectionProps> = ({ instruction, o
       maxRows={8}
     />
     {footer && <p className="settings-footer-note">{footer}</p>}
-  </div>
+  </SettingField>
 );
 
 interface PersonalisationSectionProps {

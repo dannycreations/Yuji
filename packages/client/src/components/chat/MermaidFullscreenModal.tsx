@@ -1,3 +1,4 @@
+import { cn } from 'cn';
 import { RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
@@ -116,7 +117,7 @@ export const MermaidFullscreenModal: FC<MermaidFullscreenModalProps> = ({ svg, o
         onMouseLeave={handleMouseUp}
       >
         <div
-          className="mermaid-fullscreen-container flex-center absolute inset-0 transition-transform duration-75 ease-out"
+          className={cn('mermaid-fullscreen-container flex-center absolute inset-0', !isDragging && 'transition-transform duration-75 ease-out')}
           style={{
             transform: `translate(${zoom.position.x}px, ${zoom.position.y}px) scale(${zoom.scale})`,
             transformOrigin: '0 0',

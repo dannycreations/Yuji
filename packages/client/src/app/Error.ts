@@ -6,7 +6,7 @@ import { formatError } from '@yuji/client/utilities/CommonUtil';
 export const reportError = (message: string, error?: unknown) =>
   Effect.gen(function* () {
     const s = yield* StoreService;
-    const formatted = error ? `${message}: ${formatError(error)}` : message;
+    const formatted = error !== undefined ? `${message}: ${formatError(error)}` : message;
     yield* s.notify('error', formatted);
     yield* Effect.logError(formatted);
   });

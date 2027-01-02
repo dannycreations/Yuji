@@ -1,10 +1,9 @@
 import { Context, Effect, Layer } from 'effect';
 import { HttpClient, HttpClientRequest } from 'effect/http';
 
-import { GlobalSetting } from '@yuji/client/app/Schema';
 import { formatError } from '@yuji/client/utilities/CommonUtil';
 
-import type { ToolDefinition, ToolExecuteItem, ToolExecuteResponse } from '@yuji/client/app/Schema';
+import type { GlobalSetting, ToolDefinition, ToolExecuteItem, ToolExecuteResponse } from '@yuji/client/app/Schema';
 
 export interface ToolService {
   readonly fetch: (settings: GlobalSetting) => Effect.Effect<ReadonlyArray<ToolDefinition>, Error>;
@@ -15,7 +14,8 @@ export const ToolService = Context.Service<ToolService>('@services/ToolService')
 
 const toolApiUrl = (settings: GlobalSetting, path: string): string => `${settings.toolsUrl || settings.baseUrl}${path}`;
 
-const authorizedRequest = (settings: GlobalSetting) => HttpClientRequest.setHeader('Authorization', `Bearer ${settings.apiKey}`);
+const authorizedRequest = (settings: GlobalSetting) => (request: HttpClientRequest.HttpClientRequest) =>
+  settings.apiKey ? request.pipe(HttpClientRequest.setHeader('Authorization', `Bearer ${settings.apiKey}`)) : request;
 
 export const ToolServiceLive = Layer.effect(
   ToolService,

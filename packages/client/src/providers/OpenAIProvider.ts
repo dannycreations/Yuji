@@ -39,7 +39,7 @@ const createApiMessages = (messages: readonly ThreadMessage[], systemPrompt: str
       continue;
     }
 
-    if (m.toolCalls) {
+    if (m.toolCalls && m.toolCalls.length > 0) {
       result.push({
         role: 'assistant',
         content: m.content || null,
@@ -74,14 +74,13 @@ const createApiMessages = (messages: readonly ThreadMessage[], systemPrompt: str
   return result;
 };
 
-const authorizedJsonRequest = (settings: GlobalSetting) => (request: HttpClientRequest.HttpClientRequest) =>
-  request.pipe(
-    HttpClientRequest.setHeader('Content-Type', 'application/json'),
-    HttpClientRequest.setHeader('Authorization', `Bearer ${settings.apiKey}`),
-  );
+const authorizedJsonRequest = (settings: GlobalSetting) => (request: HttpClientRequest.HttpClientRequest) => {
+  const withJson = request.pipe(HttpClientRequest.setHeader('Content-Type', 'application/json'));
+  return settings.apiKey ? withJson.pipe(HttpClientRequest.setHeader('Authorization', `Bearer ${settings.apiKey}`)) : withJson;
+};
 
 const ensureOk = (response: HttpClientResponse.HttpClientResponse) =>
-  response.status !== 200
+  response.status < 200 || response.status >= 300
     ? response.text.pipe(
         Effect.orElseSucceed(() => 'Unknown API Error'),
         Effect.flatMap((errorText) => Effect.fail(new LLMProviderError({ message: `API Error ${response.status}: ${errorText}` }))),
